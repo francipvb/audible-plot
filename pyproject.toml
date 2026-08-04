@@ -6,8 +6,9 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "audible-plot",
-    "pandas>=3.0.2",
-    "pyaudio>=0.2.14",
+    "ccxt>=4.5.51",
+    "ta-lib>=0.6.8",
+    "tzdata>=2025.3",
 ]
 
 [tool.uv.workspace]
@@ -15,3 +16,10 @@ members = ["lib/*"]
 
 [tool.uv.sources]
 audible-plot = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "ipykernel>=7.2.0",
+    "pytest>=9.0.3",
+    "pytest-cov>=7.1.0",
+]

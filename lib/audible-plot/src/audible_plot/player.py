@@ -2,209 +2,231 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
-from queue import Empty, Queue
+import asyncio
+import math
 import threading
-from typing import Any, Hashable, Literal, Mapping, Sequence, cast
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
 
-import numpy
-import pyaudio
-
-from .range import BoundsStrategy
-from .rendering import DataRenderer, RenderParams
-from .source import AbstractDataSource
-from .typing import AudioBuffer, SupportsData
+from .range import Bounds, BoundsStrategy
+from .rendering import DataRenderer, RenderContext
+from .source import DataListener, DataSource, RowMapper
+from .streams import (
+    AudioStream,
+    ConcatAudioStream,
+    GeneratedAudioStream,
+    MixAudioStream,
+)
+from .synth import WaveformGenerator, WaveformType
 
 
 @dataclass(kw_only=True, frozen=True, slots=True)
-class Renderer[T]:
+class Renderer[S, T]:
     """Contenedor de un renderizador para una gráfica audible."""
 
     name: str
     description: str
     renderer: DataRenderer[T]
-    bounds_strategy: BoundsStrategy[T]
-    mapper: Callable[[dict[Hashable, Any]], T]
+    mapper: RowMapper[S, T] | None = None
 
 
-class Player:
+class ManagedEventLoop(threading.Thread):
+    """Hilo que ejecuta un bucle de eventos asyncio para manejar tareas asíncronas."""
+
+    def __init__(self) -> None:
+        super().__init__(daemon=True)
+        self._loop = asyncio.new_event_loop()
+        self._started = threading.Event()
+        self._loop.set_exception_handler(self._handle_exception)
+
+    def _handle_exception(
+        self, loop: asyncio.AbstractEventLoop, context: dict[str, Any]
+    ):
+        pass
+
+    def run(self) -> None:
+        asyncio.set_event_loop(self._loop)
+        self._started.set()
+        self._loop.run_forever()
+
+    def stop(self) -> None:
+        self._loop.call_soon_threadsafe(self._loop.stop)
+
+    @property
+    def loop(self) -> asyncio.AbstractEventLoop:
+        self._started.wait()
+        return self._loop
+
+
+class AudibleDataStream[T](DataListener[T], GeneratedAudioStream):
     """Contenedor de renderizadores para una gráfica audible."""
 
     def __init__(
         self,
-        source: AbstractDataSource,
-        renderers: Mapping[str, Renderer[Any]],
+        source: DataSource[T],
+        renderers: Mapping[str, Renderer[T, Any]],
         duration: float = 1.0,
+        idle_duration: float = 0.2,
         sample_rate: int = 44100,
-        renderer_keys: Sequence[str] | None = None,
     ) -> None:
+        super().__init__()
         self._source = source
         self._renderers = {
-            key: _RendererWrapper(renderer, self._source)
+            key: RendererWrapper(renderer, self._source)
             for key, renderer in renderers.items()
         }
-        self._buffer = numpy.ndarray((0, 2), dtype=numpy.float32)
         self._duration = duration
+        self._idle_duration = idle_duration
         self._sample_rate = sample_rate
-        self._renderer_keys = renderer_keys
-        self._items = Queue[dict[Hashable, Any]]()
-        self._data_thread = None
-        self._stop_event = threading.Event()
 
-    def render_row(
-        self,
-        duration: float,
-        sample_rate: int,
-        data: dict[Hashable, Any] | None,
-        renderers: Sequence[str] | None = None,
-    ) -> AudioBuffer:
-        buffers: list[AudioBuffer] = []
-        if not renderers:
-            renderers = list(self._renderers.keys())
+        self._items: asyncio.Queue[Sequence[T]] = asyncio.Queue()
+        self._data_thread = ManagedEventLoop()
+        self._context = _RenderContext(self._source)
+        self._first_time = True
 
-        if not set(renderers).issubset(self._renderers.keys()):
-            # Si se especifican renderizadores que no existen, se lanza un error.
-            missing = set(renderers) - set(self._renderers.keys())
-            raise ValueError(
-                f"Los siguientes renderizadores no existen: {', '.join(missing)}"
-            )
+    async def _data_loop(self) -> None:
+        async with await self._source.subscribe(self), self._source:
+            while self._source.is_running:
+                await asyncio.sleep(0.1)  # Evitar bucle ocupado
 
-        for renderer_key in renderers:
-            renderer = self._renderers[renderer_key]
-            if data is None:
-                buffer = renderer.render_last(duration * 0.1, sample_rate)
-            else:
-                buffer = renderer.render(duration, sample_rate, data)
-            buffers.append(buffer)
-
-        if buffers:
-            return cast(AudioBuffer, numpy.sum(buffers, axis=0) / len(buffers))
-        else:
-            return cast(
-                AudioBuffer,
-                numpy.zeros((int(duration * sample_rate), 2), dtype=numpy.float32),
-            )
-
-    def render(
-        self, duration: float, sample_rate: int, renderers: Sequence[str]
-    ) -> AudioBuffer:
-        """Renderiza el buffer de audio para la gráfica audible."""
-        data = self._source.data
-        buffers: list[AudioBuffer] = []
-        for _, row in data.iterrows():
-            row_buffer = self.render_row(
-                duration, sample_rate, row.to_dict(), renderers
-            )
-            buffers.append(row_buffer)
-
-        if buffers:
-            return cast(AudioBuffer, numpy.concatenate(buffers, axis=0))
-        else:
-            return numpy.ndarray((0, 2), dtype=numpy.float32)
-
-    def _stream(
-        self,
-        input: bytes | None,
-        frame_count: int,
-        time_info: Mapping[str, float],
-        status_flags: int,
-    ) -> tuple[bytes | None, int]:
-        """Callback para el stream de audio."""
-        output = None
-        if len(self._buffer) < frame_count:
-            while len(self._buffer) < frame_count:
-                try:
-                    row = self._items.get_nowait()
-                except Empty:
-                    row_buffer = self.render_row(
-                        self._duration, self._sample_rate, None, self._renderer_keys
-                    )
-                else:
-                    row_buffer = self.render_row(
-                        self._duration, self._sample_rate, row, self._renderer_keys
-                    )
-                self._buffer = numpy.concatenate((self._buffer, row_buffer), axis=0)
-
-        if len(self._buffer) >= frame_count:
-            output = self._buffer[:frame_count]
-            self._buffer = self._buffer[frame_count:]
-        else:
-            output = self._buffer
-            self._buffer = numpy.ndarray((0, 2), dtype=numpy.float32)
-
-        return (output.tobytes(), pyaudio.paContinue)
-
-    def play(self) -> None:
-        """Inicia la reproducción de la gráfica audible."""
-        p = pyaudio.PyAudio()
-        if not self._is_streaming():
-            self._start_streaming()
-        stream = p.open(
-            format=pyaudio.paFloat32,
-            channels=2,
-            rate=44100,
-            output=True,
-            stream_callback=self._stream,
-            frames_per_buffer=1024,
-        )
-        stream.start_stream()
-
-        try:
-            while stream.is_active():
-                pass
-        except KeyboardInterrupt:
-            pass
-        finally:
-            stream.stop_stream()
-            stream.close()
-            p.terminate()
-            self._stop_streaming()
-
-    def _start_streaming(self) -> None:
-        """Inicia el stream de datos."""
-        if self._is_streaming():
-            raise RuntimeError("El stream de datos ya está activo.")
-
-        def _thread_func():
-            assert self._stop_event is not None
-            for data in self._source:
-                if self._stop_event.is_set():
-                    break
-
-                self._items.put(data)
-
-            self._stop_event.clear()
-
-        self._data_thread = threading.Thread(target=_thread_func, daemon=True)
-        self._data_thread.start()
-
-    def _stop_streaming(self) -> None:
-        """Detiene el stream de datos."""
-        if not self._is_streaming():
+    async def on_new_data(self, data: Sequence[T]) -> None:
+        if len(data) == 0:
             return
-        self._stop_event.set()
-        if self._data_thread is not None:
+        await self._items.put(data)
+
+    async def on_new_row(self, row: T) -> None:
+        pass
+
+    def _start_data_task(self) -> None:
+        if not self._is_streaming():
+            self._data_thread.start()
+            asyncio.run_coroutine_threadsafe(self._data_loop(), self._data_thread.loop)
+
+    def _stop_data_task(self) -> None:
+        if self._is_streaming():
+            assert self._data_thread is not None
+            self._data_thread.stop()
             self._data_thread.join()
-            self._data_thread = None
 
-    def _is_streaming(self) -> bool:
-        """Indica si el stream de datos está activo."""
-        return self._data_thread is not None and self._data_thread.is_alive()
+    def _is_streaming(self):
+        return self._data_thread.is_alive() and self._data_thread.loop.is_running()
 
-    def __del__(self) -> None:
-        self._stop_streaming()
+    def generate(self):
+        self._start_data_task()
+        if not self._is_streaming() and self._items.empty():
+            return None
+        try:
+            item = self._items.get_nowait()
+        except asyncio.QueueEmpty:
+            return self._generate_idle()
+
+        if not self._first_time:
+            chunk = self._generate_for_value(item[-1])
+        else:
+            chunk = self._generate_from_scratch(item)
+            self._first_time = False
+        self._items.task_done()
+        return chunk
+
+    def _generate_for_value(self, item: T) -> AudioStream:
+        renderers = list(self._renderers.values())
+
+        buffers = [
+            renderer.render(
+                self._context, math.ceil(self._duration * self._sample_rate), item
+            )
+            for renderer in renderers
+        ]
+
+        return MixAudioStream(*buffers)
+
+    def _generate_idle(self) -> AudioStream:
+        renderers = [
+            renderer.render_last(
+                self._context, math.ceil(self._idle_duration * self._sample_rate)
+            )
+            for renderer in self._renderers.values()
+        ]
+        # Normalizar el buffer para evitar clipping
+        return MixAudioStream(*renderers)
+
+    def _generate_from_scratch(self, data: Sequence[T]) -> AudioStream:
+        for renderer in self._renderers.values():
+            renderer.reset_value()
+        rendered_buffers: list[AudioStream] = []
+
+        for row in data:
+            rendered_buffers.append(self._generate_for_value(row))
+
+        return ConcatAudioStream(*rendered_buffers)
 
 
-class _RendererWrapper[T]:
-    def __init__(self, renderer: Renderer[T], source: SupportsData) -> None:
+class _RenderContext[T](RenderContext):
+    def __init__(self, source: DataSource[T]):
+        super().__init__()
+
+        self._bounds: dict[int, Any] = {}
+        self._lock = threading.Lock()
+        self._source = source
+        self._data = None
+        self._bounds_changed = False
+
+    def get_bounds[B: Bounds[Any]](self, strategy: BoundsStrategy[T, B]) -> B:
+        strategy_id = id(strategy)
+        if strategy_id not in self._bounds:
+            with self._lock:
+                bounds = strategy.compute(self._source.data)
+                self._bounds[strategy_id] = bounds
+                self._bounds_changed = True
+        else:
+            old = self._bounds[strategy_id]
+            new = strategy.compute(self._source.data)
+            if old != new:
+                self._bounds[strategy_id] = new
+                self._bounds_changed = True
+
+        return self._bounds[strategy_id]
+
+    def reset(self):
+        with self._lock:
+            self._bounds.clear()
+            self._bounds_changed = False
+
+    @property
+    def bounds_changed(self):
+        if self._bounds_changed:
+            with self._lock:
+                self._bounds_changed = False
+                return True
+        return self._bounds_changed
+
+
+class RendererWrapper[S, T]:
+    def __init__(self, renderer: Renderer[S, T], source: DataSource[S]) -> None:
         super().__init__()
         self._config = renderer
         self._source = source
-        self._previous = None
+        self._previous_value = None
+        self._bounds = None
+        self._bounds_changed = False
+        self._lock = threading.Lock()
+
+    def reset_value(self) -> None:
+        """Resets the previous value to None, forcing the renderer to treat the next value as a new one."""
+        with self._lock:
+            self._previous_value = None
+
+    def get_bounds(self) -> Bounds[T]:
+        """Returns the precomputed bounds."""
+        with self._lock:
+            if self._bounds is None:
+                raise ValueError("Bounds have not been precomputed yet.")
+            self._bounds_changed = False
+            return self._bounds
 
     @property
-    def config(self) -> Renderer[T]:
+    def config(self) -> Renderer[S, T]:
         return self._config
 
     @property
@@ -212,12 +234,8 @@ class _RendererWrapper[T]:
         return self._config.renderer
 
     @property
-    def mapper(self) -> Callable[[dict[Hashable, Any]], T]:
+    def mapper(self):
         return self._config.mapper
-
-    @property
-    def bounds_strategy(self) -> BoundsStrategy[T]:
-        return self._config.bounds_strategy
 
     @property
     def name(self) -> str:
@@ -227,46 +245,30 @@ class _RendererWrapper[T]:
     def description(self) -> str:
         return self._config.description
 
-    def render(
-        self,
-        duration: float,
-        sample_rate: int,
-        current: dict[Hashable, Any],
-    ) -> AudioBuffer:
-        value = self.mapper(current)
-        bounds = self.bounds_strategy.compute(self._source)
-        render_params = RenderParams(value, bounds)
-
+    def _render(
+        self, context: RenderContext, num_samples: int, current: T
+    ) -> AudioStream:
         buffer = self.renderer.render(
-            duration, sample_rate, render_params, self._previous
+            context, num_samples, current, self._previous_value
         )
-        self._previous = render_params
-        return self._validate_buffer(duration, sample_rate, buffer)
+        self._previous_value = current
+        return buffer
 
-    def _validate_buffer(
-        self, duration: float, sample_rate: int, buffer: AudioBuffer
-    ) -> numpy.ndarray[tuple[int, Literal[2]], numpy.dtypes.Float32DType]:
-        if len(buffer) != int(duration * sample_rate):
-            raise ValueError(
-                f"El renderizador '{self.name}' devolvió un buffer de longitud {len(buffer)}, pero se esperaba {int(duration * sample_rate)}."
-            )
+    def render(self, context: RenderContext, num_frames: int, data: S) -> AudioStream:
+        mapped = self.mapper(data) if self.mapper is not None else data
+        return self._render(context, num_frames, mapped)  # type: ignore
 
-        if buffer.shape[1] != 2:
-            raise ValueError(
-                f"El renderizador '{self.name}' devolvió un buffer con {buffer.shape[1]} canales, pero se esperaban 2."
-            )
-
-        return cast(
-            numpy.ndarray[tuple[int, Literal[2]], numpy.dtypes.Float32DType],
-            buffer.astype(numpy.float32),
-        )
-
-    def render_last(self, duration: float, sample_rate: int) -> AudioBuffer:
+    def render_last(self, context: RenderContext, num_samples: int) -> AudioStream:
         """Renderiza el buffer de audio para la última fila de datos."""
-        if self._previous is None:
-            return cast(
-                AudioBuffer,
-                numpy.zeros((int(duration * sample_rate), 2), dtype=numpy.float32),
-            )
-        buffer = self.renderer.render(duration, sample_rate, self._previous)
-        return self._validate_buffer(duration, sample_rate, buffer)
+        if self._previous_value is None:
+            synth = WaveformGenerator()
+            return synth.chunk(WaveformType.SILENCE, num_samples, 400)
+
+        buffer = self.renderer.render(context, num_samples, self._previous_value)
+        return buffer
+
+    @property
+    def bounds_changed(self) -> bool:
+        """Indica si los bounds han cambiado desde la última vez que se renderizó."""
+        with self._lock:
+            return self._bounds_changed

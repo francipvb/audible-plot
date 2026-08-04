@@ -1,11 +1,10 @@
 # pyright: strict
-from typing import Literal, Protocol
+from collections.abc import Hashable
+from typing import Any, Protocol
 
 import pandas as pd
-import numpy as np
 
-
-type AudioBuffer = np.ndarray[tuple[int, Literal[2]], np.dtypes.Float32DType]
+type DataRow = dict[Hashable, Any]
 
 
 class SupportsData(Protocol):

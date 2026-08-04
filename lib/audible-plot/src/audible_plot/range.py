@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from abc import ABC
+import math
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
-import pandas as pd
+import numpy as np
 
-from .typing import SupportsData
+from .source import RowMapper
 
 
 def _clamp[T: int | float](value: T, min_value: T, max_value: T) -> T:
@@ -16,32 +17,28 @@ def _clamp[T: int | float](value: T, min_value: T, max_value: T) -> T:
     return max(min_value, min(max_value, value))
 
 
-class Bounds[T](ABC):
+@dataclass(slots=True, frozen=True)
+class Bounds[T]:
     """Interfaz para representar un rango de datos en una gráfica audible."""
 
-    def map(self, value: T) -> float:
-        """Mapea un valor dentro del rango a un número entre 0 y 1."""
-        raise NotImplementedError
+    min: T
+    max: T
 
 
-@dataclass(frozen=True, slots=True)
-class ValueBounds(Bounds[float]):
+class FloatBounds(Bounds[float]):
     """Representa un rango de valores de tipo T."""
-
-    min: float
-    max: float
 
     def map(self, value: float) -> float:
         """Mapea un valor dentro del rango a un número entre 0 y 1."""
         if self.max == self.min:
             return 0.0
-        value = _clamp(value, self.min, self.max)
+        value = self.clamp(value)
         return (value - self.min) / (self.max - self.min)
 
     @property
     def range(self) -> float:
         """Devuelve la diferencia entre el valor máximo y mínimo."""
-        return self.max - self.min
+        return float(self.max - self.min)
 
     def equivalence(self, value: float) -> float:
         """Devuelve un valor equivalente dentro del rango."""
@@ -56,48 +53,69 @@ class ValueBounds(Bounds[float]):
         if self.min > self.max:
             raise ValueError("El valor mínimo no puede ser mayor que el valor máximo.")
 
+    def __eq__(self, value: object):
+        if not isinstance(value, type(self)):
+            return NotImplemented
 
-class BoundsStrategy[T](Protocol):
+        return math.isclose(
+            self.min, value.min, rel_tol=1e-04, abs_tol=1e-04
+        ) and math.isclose(self.max, value.max, rel_tol=1e-04, abs_tol=1e-04)
+
+
+class BoundsStrategy[T, B: Bounds[Any]](Protocol):
     """Interfaz para representar un rango de datos en una gráfica audible."""
 
-    def compute(self, source: SupportsData) -> Bounds[T]:
+    def compute(self, data: Sequence[T]) -> B:
         """Devuelve el rango actual de datos como un objeto Range."""
         ...
 
 
-class ColumnMinMaxStrategy(BoundsStrategy[float]):
+class MinMaxStrategy[T](BoundsStrategy[T, FloatBounds]):
     """Implementación de AbstractDataRange que calcula el rango basado en los valores de una columna específica."""
 
-    def __init__(self, *column_names: str):
-        self._column_names = column_names
+    def __init__(self, *extractors: str | RowMapper[T, float]):
+        self._extractors = extractors
+        self._funcs: list[RowMapper[T, float]] = []
+        for extractor in self._extractors:
+            if isinstance(extractor, str):
+                self._funcs.append(self._build_extractor(extractor))
+            else:
+                self._funcs.append(extractor)
 
-    def compute(self, source: SupportsData) -> ValueBounds:
-        data = source.data
-        df_columns = set(data.columns)
-        required_columns = set(self._column_names)
-        if not required_columns.issubset(df_columns):
-            not_found_columns = required_columns - df_columns
-            raise ValueError(
-                f"Las siguientes columnas no se encontraron en el DataFrame: {', '.join(not_found_columns)}"
-            )
-        column_data = pd.DataFrame(
-            {c: data[c] for c in self._column_names},
+    @staticmethod
+    def _build_extractor(key: str) -> RowMapper[T, float]:
+        def extractor(data: T) -> float:
+            if isinstance(data, dict):
+                return float(data.get(key, 0.0))  # type: ignore
+            if hasattr(data, key):
+                return float(getattr(data, key, 0.0))
+
+            try:
+                return float(data[key])  # type: ignore
+            except (TypeError, KeyError, IndexError):
+                return 0.0
+
+        return extractor
+
+    def _map_value(self, data: T) -> Sequence[float]:
+        return [extract(data) for extract in self._funcs]
+
+    def compute(self, data: Sequence[T]) -> FloatBounds:
+        mapped_data = np.array([self._map_value(item) for item in data])
+
+        bounds = FloatBounds(
+            min=float(mapped_data.min().min()),
+            max=float(mapped_data.max().max()),
         )
-        return ValueBounds(
-            min=column_data.min().max(),
-            max=column_data.max().max(),
-        )
+
+        return bounds
 
 
-class FixedBoundsStrategy(BoundsStrategy[float]):
+class FixedBoundsStrategy[B: Bounds[Any]](BoundsStrategy[Any, B]):
     """Implementación de AbstractDataRange que devuelve un rango fijo definido por el usuario."""
 
-    def __init__(self, lower: float, upper: float):
-        if lower > upper:
-            raise ValueError(
-                "El valor inferior no puede ser mayor que el valor superior."
-            )
-        self._range = ValueBounds(min=lower, max=upper)
+    def __init__(self, bounds: B):
+        self._range = bounds
 
-    def compute(self, source: SupportsData) -> ValueBounds:
+    def compute(self, data: Sequence[Any]) -> B:
         return self._range
