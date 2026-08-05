@@ -1,6 +1,5 @@
 # pyright: strict
 import asyncio
-import logging
 from collections.abc import AsyncIterator, Sequence
 from typing import Any, NamedTuple, Self, cast, no_type_check
 
@@ -9,12 +8,11 @@ import ccxt.pro as ccxt  # type: ignore
 import numpy
 import pandas as pd
 import talib as ta
+from audible_streams import WaveformType
 
 type RawRow = tuple[int, float, float, float, float, float]
 
 binance = ccxt.binance()
-
-logging.basicConfig(level=logging.DEBUG)
 
 
 def get_data(symbol: str, timeframe: str) -> ap.DataSource[ap.DataRow]:
@@ -77,7 +75,7 @@ def add_indicators(df: pd.DataFrame):
     df["BB_Up"], df["BB_Mid"], df["BB_Low"] = ta.BBANDS(numpy.array(df["Close"]), 20)
 
 
-source = get_data("BTC/USDT", "1d").map_data(map_data)
+source = get_data("BTC/USDT", "1h").map_data(map_data)
 
 
 class Candlestick(NamedTuple):
@@ -118,7 +116,7 @@ chart = ap.AudibleChart(
     source,
     close_=ap.Renderer(
         renderer=ap.WaveformRenderer(
-            waveform_type=ap.WaveformType.SINE,
+            waveform_type=WaveformType.SINE,
             frequency=price_frequency,
             slide_duration=1.0,
             mapper=ap.scaler("Close", price_strategy),
@@ -131,21 +129,21 @@ chart = ap.AudibleChart(
     bb_up=ap.Renderer(
         name="bb_up",
         description="Renders the bollinger upper band.",
-        renderer=ap.WaveformRenderer[ap.DataRow](ap.WaveformType.TRIANGLE, 500)
+        renderer=ap.WaveformRenderer[ap.DataRow](WaveformType.TRIANGLE, 500)
         .pan(ap.scaler("BB_Up", price_strategy), 0.5)
         .volume(0.2),
     ),
     bb_low=ap.Renderer(
         name="bb_low",
         description="Renders the bollinger lower band.",
-        renderer=ap.WaveformRenderer[ap.DataRow](ap.WaveformType.TRIANGLE, 300)
+        renderer=ap.WaveformRenderer[ap.DataRow](WaveformType.TRIANGLE, 300)
         .pan(ap.scaler("BB_Low", price_strategy), 0.5)
         .volume(0.2),
     ),
     bb_mid=ap.Renderer(
         name="bb_mid",
         description="Renders the middle upper band.",
-        renderer=ap.WaveformRenderer[Any](ap.WaveformType.TRIANGLE, 400)
+        renderer=ap.WaveformRenderer[Any](WaveformType.TRIANGLE, 400)
         .pan(ap.scaler("BB_Mid", price_strategy), 0.5)
         .volume(0.2),
     ),
@@ -153,7 +151,7 @@ chart = ap.AudibleChart(
         name="SMA10",
         description="Renders the SMA10",
         renderer=ap.WaveformRenderer(
-            waveform_type=ap.WaveformType.SQUARE,
+            waveform_type=WaveformType.SQUARE,
             frequency=price_frequency,
             mapper=ap.scaler("SMA10", price_strategy),
             slide_duration=0.8,
@@ -165,7 +163,7 @@ chart = ap.AudibleChart(
         name="SMA10",
         description="Renders the SMA20",
         renderer=ap.WaveformRenderer(
-            waveform_type=ap.WaveformType.SAWTOOTH,
+            waveform_type=WaveformType.SAWTOOTH,
             frequency=price_frequency,
             mapper=ap.scaler("SMA20", price_strategy),
             slide_duration=0.8,
@@ -175,5 +173,5 @@ chart = ap.AudibleChart(
     ),
 )
 
-window = chart.window(100)
+window = chart.window(20)
 window.play(duration=0.5)

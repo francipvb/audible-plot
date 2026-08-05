@@ -7,15 +7,17 @@ requires-python = ">=3.12"
 dependencies = [
     "audible-plot",
     "ccxt>=4.5.51",
+    "pandas>=3.0.5",
     "ta-lib>=0.6.8",
     "tzdata>=2025.3",
 ]
 
 [tool.uv.workspace]
-members = ["lib/*"]
+members = ["packages/*"]
 
 [tool.uv.sources]
 audible-plot = { workspace = true }
+audible-streams = { workspace = true }
 
 [dependency-groups]
 dev = [
