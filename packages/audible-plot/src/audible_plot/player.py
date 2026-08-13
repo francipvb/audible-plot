@@ -7,6 +7,7 @@ import math
 import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pprint import pprint
 from typing import Any
 
 from audible_streams import (
@@ -24,13 +25,14 @@ from .source import DataListener, DataSource, RowMapper
 
 
 @dataclass(kw_only=True, frozen=True, slots=True)
-class Renderer[S, T]:
+class Track[S, T]:
     """Contenedor de un renderizador para una gráfica audible."""
 
     name: str
     description: str
     renderer: DataRenderer[T]
     mapper: RowMapper[S, T] | None = None
+    is_continuous: bool = False
 
 
 class ManagedEventLoop(threading.Thread):
@@ -41,14 +43,16 @@ class ManagedEventLoop(threading.Thread):
         self._loop = asyncio.new_event_loop()
         self._started = threading.Event()
         self._loop.set_exception_handler(self._handle_exception)
+        self.daemon = False
 
     def _handle_exception(
         self, loop: asyncio.AbstractEventLoop, context: dict[str, Any]
     ):
-        pass
+        pprint(context)
 
     def run(self) -> None:
         asyncio.set_event_loop(self._loop)
+        self.loop.set_debug(True)
         self._started.set()
         self._loop.run_forever()
 
@@ -67,72 +71,82 @@ class AudibleDataStream[T](DataListener[T], GeneratedAudioStream):
     def __init__(
         self,
         source: DataSource[T],
-        renderers: Mapping[str, Renderer[T, Any]],
+        renderers: Mapping[str, Track[T, Any]],
         duration: float = 1.0,
         idle_duration: float = 0.2,
         sample_rate: int = 44100,
     ) -> None:
         super().__init__()
         self._source = source
-        self._renderers = {
-            key: RendererWrapper(renderer, self._source)
-            for key, renderer in renderers.items()
+        self._tracks = {
+            key: _Track(renderer, self._source) for key, renderer in renderers.items()
         }
         self._duration = duration
         self._idle_duration = idle_duration
         self._sample_rate = sample_rate
 
-        self._items: asyncio.Queue[Sequence[T]] = asyncio.Queue()
-        self._data_thread = ManagedEventLoop()
+        self._new_data: asyncio.Queue[Sequence[T]] = asyncio.Queue()
+        self._new_rows = asyncio.Queue[T]()
+
+        self._data_thread = None
         self._context = _RenderContext(self._source)
         self._first_time = True
+        self._started = threading.Event()
 
     async def _data_loop(self) -> None:
+        loop = asyncio.get_event_loop()
         async with await self._source.subscribe(self), self._source:
+            self._started.set()
             while self._source.is_running:
                 await asyncio.sleep(0.1)  # Evitar bucle ocupado
 
+        loop.stop()
+
     async def on_new_data(self, data: Sequence[T]) -> None:
-        if len(data) == 0:
-            return
-        await self._items.put(data)
+        await self._new_data.put(data)
 
     async def on_new_row(self, row: T) -> None:
-        pass
+        await self._new_rows.put(row)
 
     def _start_data_task(self) -> None:
-        if not self._is_streaming():
+        if self._data_thread is None:
+            self._data_thread = ManagedEventLoop()
             self._data_thread.start()
             asyncio.run_coroutine_threadsafe(self._data_loop(), self._data_thread.loop)
+            self._started.wait()
 
     def _stop_data_task(self) -> None:
-        if self._is_streaming():
-            assert self._data_thread is not None
+        if self._data_thread is not None and self._data_thread.is_alive():
             self._data_thread.stop()
             self._data_thread.join()
 
     def _is_streaming(self):
-        return self._data_thread.is_alive() and self._data_thread.loop.is_running()
+        return self._source.is_running
 
     def generate(self):
-        self._start_data_task()
-        if not self._is_streaming() and self._items.empty():
-            return None
-        try:
-            item = self._items.get_nowait()
-        except asyncio.QueueEmpty:
-            return self._generate_idle()
+        if self._data_thread is None:
+            self._start_data_task()
 
-        if not self._first_time:
-            chunk = self._generate_for_value(item[-1])
-        else:
-            chunk = self._generate_from_scratch(item)
-            self._first_time = False
-        self._items.task_done()
-        return chunk
+        if not self._is_streaming():
+            self._stop_data_task()
+            return None
+
+        try:
+            data = self._new_data.get_nowait()
+            return self._generate_from_scratch(data)
+        except asyncio.QueueEmpty:
+            pass
+
+        try:
+            row = self._new_rows.get_nowait()
+            return self._generate_for_value(row)
+        except asyncio.QueueEmpty:
+            pass
+
+        return self._generate_idle()
 
     def _generate_for_value(self, item: T) -> AudioStream:
-        renderers = list(self._renderers.values())
+        renderers = list(self._tracks.values())
 
         buffers = [
             renderer.render(
@@ -148,13 +162,13 @@ class AudibleDataStream[T](DataListener[T], GeneratedAudioStream):
             renderer.render_last(
                 self._context, math.ceil(self._idle_duration * self._sample_rate)
             )
-            for renderer in self._renderers.values()
+            for renderer in self._tracks.values()
         ]
         # Normalizar el buffer para evitar clipping
         return MixAudioStream(*renderers)
 
     def _generate_from_scratch(self, data: Sequence[T]) -> AudioStream:
-        for renderer in self._renderers.values():
+        for renderer in self._tracks.values():
             renderer.reset_value()
         rendered_buffers: list[AudioStream] = []
 
@@ -204,8 +218,8 @@ class _RenderContext[T](RenderContext):
         return self._bounds_changed
 
 
-class RendererWrapper[S, T]:
-    def __init__(self, renderer: Renderer[S, T], source: DataSource[S]) -> None:
+class _Track[S, T]:
+    def __init__(self, renderer: Track[S, T], source: DataSource[S]) -> None:
         super().__init__()
         self._config = renderer
         self._source = source
@@ -228,7 +242,7 @@ class RendererWrapper[S, T]:
             return self._bounds
 
     @property
-    def config(self) -> Renderer[S, T]:
+    def config(self) -> Track[S, T]:
         return self._config
 
     @property
@@ -262,7 +276,7 @@ class RendererWrapper[S, T]:
 
     def render_last(self, context: RenderContext, num_samples: int) -> AudioStream:
         """Renderiza el buffer de audio para la última fila de datos."""
-        if self._previous_value is None:
+        if self._previous_value is None or not self.config.is_continuous:
             synth = WaveformGenerator()
             return synth.chunk(WaveformType.SILENCE, num_samples, 400)
 
@@ -274,3 +288,10 @@ class RendererWrapper[S, T]:
         """Indica si los bounds han cambiado desde la última vez que se renderizó."""
         with self._lock:
             return self._bounds_changed
+
+
+class AudibleDataTrack[S, T]:
+    def __init__(self, source: DataSource[T], config: Track[S, T]):
+        super().__init__()
+        self._source = source
+        self._config = config

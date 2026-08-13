@@ -61,7 +61,10 @@ class AudioStream(ABC):
         )
         stream.start_stream()
         while stream.is_active():
-            time.sleep(0.1)
+            try:
+                time.sleep(0.1)
+            except KeyboardInterrupt:
+                break
         stream.stop_stream()
         stream.close()
         pa.terminate()

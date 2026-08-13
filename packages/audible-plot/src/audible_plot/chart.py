@@ -6,7 +6,7 @@ from typing import Any
 
 from asgiref.sync import sync_to_async
 
-from .player import AudibleDataStream, Renderer
+from .player import AudibleDataStream, Track
 from .source import DataSource
 
 
@@ -17,7 +17,7 @@ class AudibleChart[T]:
         self,
         title: str,
         source: DataSource[T],
-        **renderers: Renderer[T, Any],
+        **renderers: Track[T, Any],
     ) -> None:
         self._title = title
         self._source = source
@@ -49,7 +49,7 @@ class ChartWindow[T]:
 
     @cached_property
     def source(self):
-        return self._chart.source.window(self._window_size)
+        return self._chart.source.viewport(self._window_size)
 
     def play(
         self, duration: float = 1.0, idle_duration: float = 0.2, *renderers: str
