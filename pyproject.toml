@@ -16,12 +16,10 @@ dependencies = [
 members = ["packages/*"]
 
 [tool.uv.sources]
-audible-plot = { workspace = true }
 audible-streams = { workspace = true }
+audible-plot = { workspace = true }
 
 [dependency-groups]
 dev = [
     "ipykernel>=7.2.0",
-    "pytest>=9.0.3",
-    "pytest-cov>=7.1.0",
 ]

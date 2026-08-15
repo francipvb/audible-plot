@@ -5,6 +5,7 @@ import abc
 import asyncio
 import contextlib
 import inspect
+import typing
 from collections.abc import (
     AsyncIterable,
     AsyncIterator,
@@ -18,9 +19,7 @@ from collections.abc import (
 from copy import deepcopy
 from dataclasses import dataclass
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, cast, no_type_check
 
-import aioreactive
 from asgiref.sync import sync_to_async
 from expression.system import AsyncAnonymousDisposable, AsyncDisposable
 
@@ -157,14 +156,14 @@ class DataListenerContainer[T](DataListener[T]):
                 await self._run_sequentially(on_start)
 
     async def _run_concurrently(
-        self, func: Callable[[DataListener[T]], Coroutine[Any, Any, None]]
+        self, func: Callable[[DataListener[T]], Coroutine[typing.Any, typing.Any, None]]
     ) -> None:
         async with asyncio.TaskGroup() as tg:
             for listener in self._listeners.values():
                 tg.create_task(func(listener))
 
     async def _run_sequentially(
-        self, func: Callable[[DataListener[T]], Coroutine[Any, Any, None]]
+        self, func: Callable[[DataListener[T]], Coroutine[typing.Any, typing.Any, None]]
     ) -> None:
         for listener in self._listeners.values():
             await func(listener)
@@ -255,15 +254,18 @@ class DataSource[T](AsyncIterable[T], abc.ABC):
         start_callback: Callable[[], Awaitable[None] | None] | None = None,
     ) -> AsyncDisposable:
         """Registra un callback para ser llamado cuando se agregue una nueva fila de datos."""
-        if callable(new_row):
-            listener = AnonymousDataListener(
-                new_row=new_row,
-                new_data=new_data,
-                stop_callback=stop_callback,
-                start_callback=start_callback,
+        if isinstance(new_row, DataListener):
+            return await self._listeners.subscribe(
+                typing.cast(DataListener[T], new_row)
             )
-            return await self._listeners.subscribe(listener)
-        return await self._listeners.subscribe(new_row)
+
+        listener = AnonymousDataListener(
+            new_row=new_row,
+            new_data=new_data,
+            stop_callback=stop_callback,
+            start_callback=start_callback,
+        )
+        return await self._listeners.subscribe(listener)
 
     @abc.abstractmethod
     async def start(self) -> None:  # pragma: no cover
@@ -287,7 +289,7 @@ class DataSource[T](AsyncIterable[T], abc.ABC):
         """Indica si la fuente de datos está actualmente en ejecución."""
         raise NotImplementedError
 
-    if TYPE_CHECKING:  # pragma: no cover
+    if typing.TYPE_CHECKING:  # pragma: no cover
 
         def __aiter__(self) -> AsyncIterator[T]: ...
     else:
@@ -331,35 +333,54 @@ class DataSource[T](AsyncIterable[T], abc.ABC):
         """Devuelve una nueva fuente de datos que aplica un mapeo al DataFrame completo."""
         return DataMappedDataSource(self, mapper)
 
-    def viewport(self, size: int, offset: int | None = None):
-        return DataViewport(self, size, offset)
+    def viewport(self, offset: int, size: int | None = None):
+        return DataViewport(self, offset, size)
+
+    def __getitem__(
+        self, key: slice[int, int | None, typing.Any] | int
+    ) -> T | DataViewport[T]:
+        match key:
+            case int(x):
+                return deepcopy(self.data[x])
+            case slice(start=int(offset), stop=None):
+                return self.viewport(offset)
+            case slice(start=int(offset), stop=int(end)):
+                return self.viewport(offset, end - offset)
+            case _:
+                raise KeyError("Invalid key. Expected slice or integer.")
 
 
 class IterableDataSource[T](DataSource[T]):
     def __init__(
         self,
-        iterable: Iterable[T] | AsyncIterable[T] | aioreactive.AsyncObservable[T],
+        iterable: Iterable[T] | AsyncIterable[T],
         initial_data: _InitialData[T] | None = None,
     ):
-        match iterable:
-            case Iterable():
-                observable = aioreactive.from_iterable(iterable)
-            case AsyncIterable():
-                observable = aioreactive.from_async_iterable(iterable)
-            case aioreactive.AsyncObservable():
-                observable = iterable
-            case _:
-                raise TypeError("Invalid observable type.")
-
         super().__init__()
 
-        self._observable = observable
+        self._iterable = self._wrap_iterable(iterable)
         self._initial_data = initial_data
 
         # Operational attributes:
         self._data: list[T] | None = None
-        self._subscription: AsyncDisposable | None = None
+        self._data_task = None
+        self._should_stop = asyncio.Event()
         self._lock = asyncio.Lock()
+
+    @staticmethod
+    def _wrap_iterable(iterable: AsyncIterable[T] | Iterable[T]) -> AsyncIterator[T]:
+        async def wrap_sync_iterable(iterable: Iterable[T]) -> AsyncIterable[T]:
+            # Not a good way, but a simple one:
+            for item in iterable:
+                yield item
+
+        match iterable:
+            case AsyncIterable():
+                return aiter(iterable)
+            case Iterable():
+                return aiter(wrap_sync_iterable(iterable))
+            case _:
+                raise TypeError("Invalid type supplied as input iterable.")
 
     @property
     def data(self) -> Sequence[T]:
@@ -367,38 +388,38 @@ class IterableDataSource[T](DataSource[T]):
             raise DataNotReadyError("Data is not yet ready.")
         return deepcopy(self._data)
 
-    async def start(self):
-        if self.is_running:
-            raise DataSourceAlreadyStartedError("Data source is already running.")
-
-        async def send(row: T):
-            await self._push_row(row)
-
-        async def throw(ex: Exception):
-            raise DataSourceError("Error on source observable.") from ex
-
-        async def close():
-            await asyncio.shield(self.stop())
-
-        data = await self._load_initial_data()
-        subscription = await self._observable.subscribe_async(
-            send=send,
-            throw=throw,
-            close=close,
-        )
+    async def _data_loop(self) -> None:
+        await self._listeners.on_start()
         async with self._lock:
-            if data is not None:
+            # Load and store initial data
+            data = await self._load_initial_data()
+            if data:
                 self._data = data
             else:
                 self._data = []
 
-            self._subscription = subscription
-
-        await self._listeners.on_start()
-        if self.data:
+        # Emit the initial data, if any:
+        if data:
             await self._listeners.on_new_data(self.data)
 
-    @no_type_check
+        async for item in self._iterable:
+            await self._push_row(item)
+            if self._should_stop.is_set():
+                break
+
+        if self.is_running:
+            asyncio.create_task(self.stop())
+
+        await self._listeners.on_stop()
+
+    async def start(self):
+        if self.is_running:
+            raise DataSourceAlreadyStartedError("Data source is already running.")
+
+        async with self._lock:
+            self._data_task = asyncio.create_task(self._data_loop())
+
+    @typing.no_type_check
     async def _load_initial_data(self) -> list[T] | None:
         data = None
         match self._initial_data:
@@ -427,18 +448,17 @@ class IterableDataSource[T](DataSource[T]):
     async def stop(self):
         if not self.is_running:
             raise DataSourceAlreadyStoppedError("Data source is not running.")
+        assert self._data_task is not None
         async with self._lock:
-            assert self._subscription is not None
-            subscription = self._subscription
-            self._subscription = None
+            data_task = self._data_task
+            self._data_task = None
+            self._should_stop.set()
 
-        await subscription.dispose_async()
-
-        await self._listeners.on_stop()
+        await data_task
 
     @property
     def is_running(self):
-        return self._subscription is not None
+        return self._data_task is not None
 
 
 class RowMappedDataSource[T, R](DataListener[T], DataSource[R]):
@@ -546,7 +566,7 @@ class DataMappedDataSource[T, R](DataListener[T], DataSource[R]):
         if not inspect.iscoroutinefunction(mapper):
             mapper = sync_to_async(mapper)
 
-        return cast(Sequence[R], await mapper(data))
+        return typing.cast(Sequence[R], await mapper(data))
 
     async def start(self):
         if self.is_running:
@@ -607,36 +627,22 @@ class DataViewport[T](DataListener[T], DataSource[T]):
     def __init__(
         self,
         source: DataSource[T],
-        size: int,
-        offset: int | None = None,
+        offset: int,
+        size: int | None = None,
         follow: bool | None = None,
     ) -> None:
-        if offset is not None:
-            if not isinstance(offset, int):  # type: ignore
-                raise TypeError("Offset parameter must be an integer.")
-            elif offset <= 0:
-                raise ValueError("The offset must be a positive, non-zero integer.")
+        if not isinstance(offset, int):  # type: ignore
+            raise TypeError("Offset must be an integer.")
+        if size is not None and not isinstance(size, int):  # type: ignore
+            raise TypeError("Viewport size must be an integer.")
 
-            if size <= 0:
-                raise ValueError("The window size must be a non-zero positive integer.")
-
-        else:
-            if size <= 0 and size != -1:
-                raise ValueError(
-                    "Window size must be equal to -1 or a positive, non-zero integer."
-                )
-
-        if follow is None:
-            # Follow by default if offset is not specified
-            follow = offset is None
-
-        if follow and offset is not None:
-            raise ValueError("Follow is allowed only when no offset was specified.")
         super().__init__()
         self._source = source
+
+        self._viewport_start = offset
         self._viewport_size = size
-        self._offset = offset
-        self._follow = follow
+        if follow is None:
+            self._follow = size is None or offset < 0 and size == abs(offset)
 
         # Operational data
         self._subscription = None
@@ -702,12 +708,15 @@ class DataViewport[T](DataListener[T], DataSource[T]):
 
     @property
     def viewport_start(self):
-        if self._offset is None:
-            return len(self._source.data) - self._viewport_size
-        return min(self._offset, len(self._source.data))
+        if self._viewport_start < 0:
+            return max(len(self._source.data) - self._viewport_start, 0)
+        return min(len(self._source.data), self._viewport_start)
 
     @property
     def viewport_end(self):
+        # If size is None, just use the rest of the data:
+        if self._viewport_size is None:
+            return len(self._source.data)
         return min(len(self._source.data), self.viewport_start + self._viewport_size)
 
     @property

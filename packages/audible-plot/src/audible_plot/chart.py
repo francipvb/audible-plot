@@ -4,9 +4,7 @@ from __future__ import annotations
 from functools import cached_property
 from typing import Any
 
-from asgiref.sync import sync_to_async
-
-from .player import AudibleDataStream, Track
+from .player import Track
 from .source import DataSource
 
 
@@ -35,36 +33,24 @@ class AudibleChart[T]:
     def renderers(self):
         return self._renderers.copy()
 
-    def window(self, window_size: int) -> ChartWindow[T]:
+    def window(self, window_size: int) -> ChartViewport[T]:
         """Devuelve una nueva ventana de la gráfica con una fuente de datos que mantiene una ventana deslizante."""
-        return ChartWindow(self, window_size)
+        return ChartViewport(self, window_size)
 
 
-class ChartWindow[T]:
+class ChartViewport[T]:
     """Contenedor de una gráfica audible y su ventana de reproducción."""
 
-    def __init__(self, chart: AudibleChart[T], window_size: int) -> None:
+    def __init__(
+        self,
+        chart: AudibleChart[T],
+        offset: int,
+        size: int | None = None,
+    ) -> None:
         self._chart = chart
-        self._window_size = window_size
+        self._offset = offset
+        self._size = size
 
     @cached_property
     def source(self):
-        return self._chart.source.viewport(self._window_size)
-
-    def play(
-        self, duration: float = 1.0, idle_duration: float = 0.2, *renderers: str
-    ) -> None:
-        stream = AudibleDataStream(
-            source=self.source,
-            renderers={
-                renderer_key: self._chart.renderers[renderer_key]
-                for renderer_key in renderers
-            }
-            if renderers
-            else self._chart.renderers,
-            duration=duration,
-            sample_rate=44100,
-        )
-        return stream.play()
-
-    play_async = sync_to_async(play)
+        return self._chart.source.viewport(self._offset, self._size)

@@ -98,7 +98,7 @@ class AudibleDataStream[T](DataListener[T], GeneratedAudioStream):
         async with await self._source.subscribe(self), self._source:
             self._started.set()
             while self._source.is_running:
-                await asyncio.sleep(0.1)  # Evitar bucle ocupado
+                await asyncio.sleep(0)  # Evitar bucle ocupado
 
         loop.stop()
 

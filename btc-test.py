@@ -11,11 +11,15 @@ import talib as ta
 from audible_streams import WaveformType
 
 type RawRow = tuple[int, float, float, float, float, float]
-
 binance = ccxt.binance()
 
 
-def get_data(symbol: str, timeframe: str) -> ap.DataSource[ap.DataRow]:
+def get_data(
+    symbol: str,
+    timeframe: str,
+    infinite: bool = True,
+    num_items: int = 500,
+) -> ap.DataSource[ap.DataRow]:
     def to_data_row(row: RawRow) -> ap.DataRow:
         return {
             "Timestamp": row[0],
@@ -30,12 +34,14 @@ def get_data(symbol: str, timeframe: str) -> ap.DataSource[ap.DataRow]:
     async def _initial_data():
         return [
             to_data_row(cast(RawRow, data))
-            for data in await binance.fetch_ohlcv(symbol, timeframe, limit=500)
+            for data in await binance.fetch_ohlcv(symbol, timeframe, limit=num_items)
         ]
 
     @no_type_check
     async def infinite_iterator() -> AsyncIterator[ap.DataRow]:
         while True:
+            if not infinite:
+                break
             try:
                 ohlcv = cast(
                     list[RawRow],
@@ -49,7 +55,13 @@ def get_data(symbol: str, timeframe: str) -> ap.DataSource[ap.DataRow]:
             except ccxt.RequestTimeout:
                 continue
 
-    return ap.IterableDataSource(infinite_iterator(), _initial_data)
+        await binance.close(clean_instance_data=True)
+
+    source = ap.IterableDataSource(
+        iterable=infinite_iterator(),
+        initial_data=_initial_data,
+    )
+    return source
 
 
 def map_data(data: Sequence[ap.DataRow]):
@@ -70,7 +82,8 @@ def map_data(data: Sequence[ap.DataRow]):
 
 def add_indicators(df: pd.DataFrame):
     df["SMA20"] = ta.SMA(df["Close"], 20)  # type: ignore
-    df["SMA10"] = ta.SMA(df["Close"], 10)  # type: ignore
+    df["SMA50"] = ta.SMA(df["Close"], 50)  # type: ignore
+    df["SMA80"] = ta.SMA(df["Close"], 80)  # type: ignore
 
     df["BB_Up"], df["BB_Mid"], df["BB_Low"] = ta.BBANDS(numpy.array(df["Close"]), 20)
 
@@ -102,7 +115,8 @@ price_strategy = ap.MinMaxStrategy[ap.DataRow](
     "High",
     "Low",
     "SMA20",
-    "SMA10",
+    "SMA50",
+    "SMA80",
     "BB_Up",
     "BB_Mid",
     "BB_Low",
@@ -114,64 +128,77 @@ price_frequency = ap.FloatBounds(min=220, max=880)
 chart = ap.AudibleChart(
     "Test chart",
     source,
-    close_=ap.Renderer(
+    close_=ap.Track(
         renderer=ap.WaveformRenderer(
             waveform_type=WaveformType.SINE,
             frequency=price_frequency,
             slide_duration=1.0,
             mapper=ap.scaler("Close", price_strategy),
         )
-        .volume(ap.scaler("Volume", volume_strategy), 0.5)
-        .pan(ap.scaler("Close", price_strategy), 0.8),
+        .pan(ap.scaler("Close", price_strategy), 0.8)
+        .volume(0.8),
         name="Close renderer",
-        description="",
+        description="Renders the close price",
     ),
-    bb_up=ap.Renderer(
+    bb_up=ap.Track(
         name="bb_up",
         description="Renders the bollinger upper band.",
         renderer=ap.WaveformRenderer[ap.DataRow](WaveformType.TRIANGLE, 500)
         .pan(ap.scaler("BB_Up", price_strategy), 0.5)
         .volume(0.2),
+        is_continuous=True,
     ),
-    bb_low=ap.Renderer(
+    bb_low=ap.Track(
         name="bb_low",
         description="Renders the bollinger lower band.",
         renderer=ap.WaveformRenderer[ap.DataRow](WaveformType.TRIANGLE, 300)
         .pan(ap.scaler("BB_Low", price_strategy), 0.5)
         .volume(0.2),
+        is_continuous=True,
     ),
-    bb_mid=ap.Renderer(
+    bb_mid=ap.Track(
         name="bb_mid",
         description="Renders the middle upper band.",
         renderer=ap.WaveformRenderer[Any](WaveformType.TRIANGLE, 400)
         .pan(ap.scaler("BB_Mid", price_strategy), 0.5)
         .volume(0.2),
+        is_continuous=True,
     ),
-    sma10=ap.Renderer(
+    sma50=ap.Track(
         name="SMA10",
         description="Renders the SMA10",
         renderer=ap.WaveformRenderer(
-            waveform_type=WaveformType.SQUARE,
-            frequency=price_frequency,
-            mapper=ap.scaler("SMA10", price_strategy),
-            slide_duration=0.8,
-        )
-        .pan(-0.2)
-        .volume(0.7),
-    ),
-    sma20=ap.Renderer(
-        name="SMA10",
-        description="Renders the SMA20",
-        renderer=ap.WaveformRenderer(
             waveform_type=WaveformType.SAWTOOTH,
             frequency=price_frequency,
-            mapper=ap.scaler("SMA20", price_strategy),
+            mapper=ap.scaler("SMA50", price_strategy),
+            slide_duration=0.8,
+        ).volume(0.2),
+        is_continuous=True,
+    ),
+    sma80=ap.Track(
+        name="SMA20",
+        description="Renders the SMA20",
+        renderer=ap.WaveformRenderer(
+            waveform_type=WaveformType.SQUARE,
+            frequency=price_frequency,
+            mapper=ap.scaler("SMA80", price_strategy),
             slide_duration=0.8,
         )
-        .pan(0.2)
-        .volume(0.7),
+        .pan(0.9)
+        .volume(0.2),
+        is_continuous=True,
+    ),
+    sma20=ap.Track(
+        name="SMA20",
+        is_continuous=True,
+        description="Renders the SMA20",
+        renderer=ap.WaveformRenderer(
+            waveform_type=WaveformType.SQUARE,
+            frequency=price_frequency,
+            mapper=ap.scaler("SMA20", price_strategy),
+            slide_duration=0.5,
+        )
+        .volume(0.2)
+        .pan(-0.9),
     ),
 )
-
-window = chart.window(20)
-window.play(duration=0.5)
