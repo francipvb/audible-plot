@@ -70,6 +70,28 @@ chart.viewport(offset=0).play()
 
 La reproducción necesita un dispositivo de audio. Actualmente cada fila genera un segundo de audio a 44,1 kHz.
 
+## Ejemplos con datos simulados
+
+Estos scripts usan datos ficticios locales: no representan mediciones de ningún lugar
+ni necesitan conexión a Internet. Cada uno imprime los valores antes de reproducirlos
+en orden, con un segundo por fila. Requieren una salida de audio.
+
+```powershell
+uv run python examples\temperatura.py
+uv run python examples\inflacion.py
+uv run python examples\pobreza.py
+```
+
+- Temperatura: siete días de mínimas y máximas en °C; mínimas a la izquierda y máximas
+  a la derecha. Ambas comparten la escala fija de -10 a 40 °C.
+- Inflación: doce variaciones porcentuales mensuales ficticias, con escala fija de
+  0 a 10 %. No representa un índice de precios acumulado.
+- Pobreza: diez porcentajes anuales ficticios de población bajo la línea de pobreza,
+  con escala fija de 0 a 100 %.
+
+En todos, un valor mayor produce un tono más agudo. Los valores fuera de la escala
+fija se limitan a sus extremos; puedes editar los datos de cada script para experimentar.
+
 ## Desarrollo y pruebas
 
 Desde la raíz del repositorio:
