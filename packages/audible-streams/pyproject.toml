@@ -1,7 +1,7 @@
 [project]
 name = "audible-streams"
 version = "0.1.0"
-description = "Add your description here"
+description = "Composable audio streams and waveform synthesis."
 readme = "README.md"
 authors = [
     { name = "Francisco R. Del Roio", email = "francipvb@hotmail.com" }

@@ -1,7 +1,7 @@
 [project]
 name = "audible-plot"
 version = "0.1.0"
-description = "Add your description here"
+description = "Sonify data sources through configurable audio renderers."
 readme = "README.md"
 authors = [{ name = "Francisco Del Roio", email = "francipvb@hotmail.com" }]
 requires-python = ">=3.12"

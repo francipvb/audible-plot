@@ -1,6 +1,5 @@
 # pyright: strict
-from .chart import AudibleChart
-from .player import AudibleDataStream, Track
+from .chart import AudibleChart, ChartViewport, Track
 from .range import (
     Bounds,
     BoundsStrategy,
@@ -23,9 +22,9 @@ from .utils import scaler
 
 __all__ = [
     "AudibleChart",
-    "AudibleDataStream",
     "Bounds",
     "BoundsStrategy",
+    "ChartViewport",
     "CompositeRenderer",
     "DataRenderer",
     "DataRow",

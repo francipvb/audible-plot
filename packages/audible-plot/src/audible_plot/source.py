@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from types import TracebackType
 
 from asgiref.sync import sync_to_async
-from expression.system import AsyncAnonymousDisposable, AsyncDisposable
+from expression.system import AsyncDisposable
 
 from .typing import DataRow
 
@@ -78,6 +78,7 @@ class DataListenerContainer[T](DataListener[T]):
         self._locked = locked
         self._listeners: dict[Hashable, DataListener[T]] = {}
         self._lock = asyncio.Lock()
+        self._dispatch_lock = asyncio.Lock()
 
     async def _subscribe(
         self, listener: DataListener[T], sub_id: Hashable
@@ -92,7 +93,7 @@ class DataListenerContainer[T](DataListener[T]):
                 if sub_id in self._listeners:
                     self._listeners.pop(sub_id, None)
 
-        return AsyncAnonymousDisposable(dispose)
+        return AsyncDisposable.create(dispose)
 
     async def subscribe(self, listener: DataListener[T]) -> AsyncDisposable:
         """Agrega un nuevo listener al contenedor."""
@@ -104,7 +105,7 @@ class DataListenerContainer[T](DataListener[T]):
             await listener.on_new_row(row)
 
         if self._locked:
-            cm = self._lock
+            cm = self._dispatch_lock
         else:
             cm = contextlib.nullcontext()
         async with cm:
@@ -118,7 +119,7 @@ class DataListenerContainer[T](DataListener[T]):
             await listener.on_new_data(data)
 
         if self._locked:
-            cm = self._lock
+            cm = self._dispatch_lock
         else:
             cm = contextlib.nullcontext()
         async with cm:
@@ -132,7 +133,7 @@ class DataListenerContainer[T](DataListener[T]):
             await listener.on_stop()
 
         if self._locked:
-            cm = self._lock
+            cm = self._dispatch_lock
         else:
             cm = contextlib.nullcontext()
         async with cm:
@@ -146,7 +147,7 @@ class DataListenerContainer[T](DataListener[T]):
             await listener.on_start()
 
         if self._locked:
-            cm = self._lock
+            cm = self._dispatch_lock
         else:
             cm = contextlib.nullcontext()
         async with cm:
@@ -158,14 +159,18 @@ class DataListenerContainer[T](DataListener[T]):
     async def _run_concurrently(
         self, func: Callable[[DataListener[T]], Coroutine[typing.Any, typing.Any, None]]
     ) -> None:
+        async with self._lock:
+            listeners = tuple(self._listeners.values())
         async with asyncio.TaskGroup() as tg:
-            for listener in self._listeners.values():
+            for listener in listeners:
                 tg.create_task(func(listener))
 
     async def _run_sequentially(
         self, func: Callable[[DataListener[T]], Coroutine[typing.Any, typing.Any, None]]
     ) -> None:
-        for listener in self._listeners.values():
+        async with self._lock:
+            listeners = tuple(self._listeners.values())
+        for listener in listeners:
             await func(listener)
 
 
@@ -255,17 +260,24 @@ class DataSource[T](AsyncIterable[T], abc.ABC):
     ) -> AsyncDisposable:
         """Registra un callback para ser llamado cuando se agregue una nueva fila de datos."""
         if isinstance(new_row, DataListener):
-            return await self._listeners.subscribe(
-                typing.cast(DataListener[T], new_row)
+            listener = typing.cast(DataListener[T], new_row)
+        else:
+            listener = AnonymousDataListener(
+                new_row=new_row,
+                new_data=new_data,
+                stop_callback=stop_callback,
+                start_callback=start_callback,
             )
 
-        listener = AnonymousDataListener(
-            new_row=new_row,
-            new_data=new_data,
-            stop_callback=stop_callback,
-            start_callback=start_callback,
-        )
-        return await self._listeners.subscribe(listener)
+        subscription = await self._listeners.subscribe(listener)
+        try:
+            if self.is_running:
+                await listener.on_start()
+                await listener.on_new_data(self.data)
+        except BaseException:
+            await subscription.dispose_async()
+            raise
+        return subscription
 
     @abc.abstractmethod
     async def start(self) -> None:  # pragma: no cover
@@ -333,8 +345,13 @@ class DataSource[T](AsyncIterable[T], abc.ABC):
         """Devuelve una nueva fuente de datos que aplica un mapeo al DataFrame completo."""
         return DataMappedDataSource(self, mapper)
 
-    def viewport(self, offset: int, size: int | None = None):
-        return DataViewport(self, offset, size)
+    def viewport(
+        self,
+        offset: int,
+        size: int | None = None,
+        follow: bool | None = None,
+    ) -> DataViewport[T]:
+        return DataViewport(self, offset, size, follow)
 
     def __getitem__(
         self, key: slice[int, int | None, typing.Any] | int
@@ -365,6 +382,7 @@ class IterableDataSource[T](DataSource[T]):
         self._data: list[T] | None = None
         self._data_task = None
         self._should_stop = asyncio.Event()
+        self._closing = False
         self._lock = asyncio.Lock()
 
     @staticmethod
@@ -389,34 +407,34 @@ class IterableDataSource[T](DataSource[T]):
         return deepcopy(self._data)
 
     async def _data_loop(self) -> None:
-        await self._listeners.on_start()
-        async with self._lock:
-            # Load and store initial data
-            data = await self._load_initial_data()
+        try:
+            await self._listeners.on_start()
+            async with self._lock:
+                data = await self._load_initial_data()
+                self._data = list(data) if data else []
+
             if data:
-                self._data = data
-            else:
-                self._data = []
+                await self._listeners.on_new_data(self.data)
 
-        # Emit the initial data, if any:
-        if data:
-            await self._listeners.on_new_data(self.data)
-
-        async for item in self._iterable:
-            await self._push_row(item)
-            if self._should_stop.is_set():
-                break
-
-        if self.is_running:
-            asyncio.create_task(self.stop())
-
-        await self._listeners.on_stop()
+            async for item in self._iterable:
+                await self._push_row(item)
+                if self._should_stop.is_set():
+                    break
+        finally:
+            self._closing = True
+            try:
+                await self._listeners.on_stop()
+            finally:
+                async with self._lock:
+                    if self._data_task is asyncio.current_task():
+                        self._data_task = None
 
     async def start(self):
-        if self.is_running:
-            raise DataSourceAlreadyStartedError("Data source is already running.")
-
         async with self._lock:
+            if self.is_running:
+                raise DataSourceAlreadyStartedError("Data source is already running.")
+            self._should_stop.clear()
+            self._closing = False
             self._data_task = asyncio.create_task(self._data_loop())
 
     @typing.no_type_check
@@ -446,15 +464,25 @@ class IterableDataSource[T](DataSource[T]):
         await self._listeners.on_new_row(row)
 
     async def stop(self):
-        if not self.is_running:
-            raise DataSourceAlreadyStoppedError("Data source is not running.")
-        assert self._data_task is not None
         async with self._lock:
             data_task = self._data_task
-            self._data_task = None
+            if data_task is None:
+                raise DataSourceAlreadyStoppedError("Data source is not running.")
             self._should_stop.set()
+            if (
+                data_task is not asyncio.current_task()
+                and not self._closing
+            ):
+                data_task.cancel()
 
-        await data_task
+        if data_task is asyncio.current_task():
+            return
+
+        try:
+            await data_task
+        except asyncio.CancelledError:
+            if not data_task.cancelled():
+                raise
 
     @property
     def is_running(self):
@@ -471,6 +499,7 @@ class RowMappedDataSource[T, R](DataListener[T], DataSource[R]):
         self._subscription: AsyncDisposable | None = None
         self._data = None
         self._lock = asyncio.Lock()
+        self._lifecycle_lock = asyncio.Lock()
 
     @property
     def data(self) -> Sequence[R]:
@@ -483,8 +512,11 @@ class RowMappedDataSource[T, R](DataListener[T], DataSource[R]):
 
     async def on_stop(self):
         await self._listeners.on_stop()
-        if self.is_running:
-            await self.stop()
+        async with self._lock:
+            subscription = self._subscription
+            self._subscription = None
+        if subscription is not None:
+            await subscription.dispose_async()
 
     async def on_new_row(self, row: T) -> None:
         mapped_row = await self._map_row(row)
@@ -516,29 +548,36 @@ class RowMappedDataSource[T, R](DataListener[T], DataSource[R]):
         return self._subscription is not None
 
     async def start(self):
-        if self.is_running:
-            raise DataSourceAlreadyStartedError("Data source is already running.")
+        async with self._lifecycle_lock:
+            if self.is_running:
+                raise DataSourceAlreadyStartedError("Data source is already running.")
+            async with self._lock:
+                self._data = []
 
-        async with self._lock:
-            self._data = []
-            self._subscription = await self._source.subscribe(self)
-
-        if not self._source.is_running:
-            await self._source.start()
-
-        await self.on_new_data(self._source.data)
+            subscription = await self._source.subscribe(self)
+            self._subscription = subscription
+            try:
+                if not self._source.is_running:
+                    await self._source.start()
+            except BaseException:
+                self._subscription = None
+                await subscription.dispose_async()
+                raise
 
     async def stop(self):
-        if not self.is_running:
-            raise DataSourceAlreadyStoppedError("Data source is not running.")
+        async with self._lifecycle_lock:
+            if not self.is_running:
+                raise DataSourceAlreadyStoppedError("Data source is not running.")
 
-        async with self._lock:
-            assert self._subscription is not None
-            subscription = self._subscription
-            self._subscription = None
-        if self._source.is_running:
-            await self._source.stop()
-        await subscription.dispose_async()
+            async with self._lock:
+                assert self._subscription is not None
+                subscription = self._subscription
+                self._subscription = None
+            try:
+                if self._source.is_running:
+                    await self._source.stop()
+            finally:
+                await subscription.dispose_async()
 
 
 class DataMappedDataSource[T, R](DataListener[T], DataSource[R]):
@@ -548,6 +587,7 @@ class DataMappedDataSource[T, R](DataListener[T], DataSource[R]):
         self._mapper = mapper
         self._subscription: AsyncDisposable | None = None
         self._lock = asyncio.Lock()
+        self._lifecycle_lock = asyncio.Lock()
         self._data: list[R] | None = None
         self._unmapped_data: list[T] | None = None
 
@@ -569,37 +609,49 @@ class DataMappedDataSource[T, R](DataListener[T], DataSource[R]):
         return typing.cast(Sequence[R], await mapper(data))
 
     async def start(self):
-        if self.is_running:
-            raise DataSourceAlreadyStartedError("Data source is already running.")
-        async with self._lock:
-            self._data = []
-            self._unmapped_data = []
-            self._subscription = await self._source.subscribe(self)
+        async with self._lifecycle_lock:
+            if self.is_running:
+                raise DataSourceAlreadyStartedError("Data source is already running.")
+            async with self._lock:
+                self._data = []
+                self._unmapped_data = []
 
-        if not self._source.is_running:
-            await self._source.start()
+            subscription = await self._source.subscribe(self)
+            self._subscription = subscription
+            try:
+                if not self._source.is_running:
+                    await self._source.start()
+            except BaseException:
+                self._subscription = None
+                await subscription.dispose_async()
+                raise
 
     async def stop(self):
-        if not self.is_running:
-            raise DataSourceAlreadyStoppedError("Data source is not running.")
+        async with self._lifecycle_lock:
+            if not self.is_running:
+                raise DataSourceAlreadyStoppedError("Data source is not running.")
 
-        async with self._lock:
-            assert self._subscription is not None
-            subscription = self._subscription
-            self._subscription = None
+            async with self._lock:
+                assert self._subscription is not None
+                subscription = self._subscription
+                self._subscription = None
 
-        if self._source.is_running:
-            await self._source.stop()
-
-        await subscription.dispose_async()
+            try:
+                if self._source.is_running:
+                    await self._source.stop()
+            finally:
+                await subscription.dispose_async()
 
     async def on_start(self):
         await self._listeners.on_start()
 
     async def on_stop(self):
         await self._listeners.on_stop()
-        if self.is_running:
-            await self.stop()
+        async with self._lock:
+            subscription = self._subscription
+            self._subscription = None
+        if subscription is not None:
+            await subscription.dispose_async()
 
     async def on_new_data(self, data: Sequence[T]) -> None:
         await self._set_data(data)
@@ -635,42 +687,57 @@ class DataViewport[T](DataListener[T], DataSource[T]):
             raise TypeError("Offset must be an integer.")
         if size is not None and not isinstance(size, int):  # type: ignore
             raise TypeError("Viewport size must be an integer.")
+        if size is not None and size < 0:
+            raise ValueError("Viewport size must be non-negative.")
 
         super().__init__()
         self._source = source
 
         self._viewport_start = offset
         self._viewport_size = size
-        if follow is None:
-            self._follow = size is None or offset < 0 and size == abs(offset)
+        self._follow = (
+            follow
+            if follow is not None
+            else size is None or offset < 0 and size == abs(offset)
+        )
 
         # Operational data
         self._subscription = None
         self._data = None
         self._lock = asyncio.Lock()
+        self._lifecycle_lock = asyncio.Lock()
 
     async def start(self):
-        if self.is_running:
-            raise DataSourceAlreadyStartedError("Data source is already running.")
-        async with self._lock:
-            self._subscription = await self._source.subscribe(self)
-
-        if not self._source.is_running:
-            await self._source.start()
+        async with self._lifecycle_lock:
+            if self.is_running:
+                raise DataSourceAlreadyStartedError("Data source is already running.")
+            self._data = None
+            subscription = await self._source.subscribe(self)
+            self._subscription = subscription
+            try:
+                if not self._source.is_running:
+                    await self._source.start()
+            except BaseException:
+                self._subscription = None
+                await subscription.dispose_async()
+                raise
 
     async def stop(self):
-        if not self.is_running:
-            raise DataSourceAlreadyStoppedError("Data source is not running.")
+        async with self._lifecycle_lock:
+            if not self.is_running:
+                raise DataSourceAlreadyStoppedError("Data source is not running.")
 
-        async with self._lock:
-            assert self._subscription is not None
-            subscription = self._subscription
+            async with self._lock:
+                assert self._subscription is not None
+                subscription = self._subscription
 
-            self._subscription = None
+                self._subscription = None
 
-        if self._source.is_running:
-            await self._source.stop()
-        await subscription.dispose_async()
+            try:
+                if self._source.is_running:
+                    await self._source.stop()
+            finally:
+                await subscription.dispose_async()
 
     @property
     def is_running(self):
@@ -698,19 +765,21 @@ class DataViewport[T](DataListener[T], DataSource[T]):
 
     async def on_stop(self):
         await self._listeners.on_stop()
-        if self.is_running:
-            await self.stop()
+        async with self._lock:
+            subscription = self._subscription
+            self._subscription = None
+        if subscription is not None:
+            await subscription.dispose_async()
 
     async def on_start(self):
         await self._listeners.on_start()
-        if not self.is_running:
-            await self.start()
 
     @property
     def viewport_start(self):
+        data_length = len(self._source.data)
         if self._viewport_start < 0:
-            return max(len(self._source.data) - self._viewport_start, 0)
-        return min(len(self._source.data), self._viewport_start)
+            return max(data_length + self._viewport_start, 0)
+        return min(data_length, self._viewport_start)
 
     @property
     def viewport_end(self):

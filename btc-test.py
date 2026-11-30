@@ -202,3 +202,7 @@ chart = ap.AudibleChart(
         .pan(-0.9),
     ),
 )
+
+
+if __name__ == "__main__":
+    chart.viewport(offset=0).play()
