@@ -1,5 +1,14 @@
 # pyright: strict
 from .chart import AudibleChart, ChartViewport, Track
+from .extra_renderers import (
+    CategoryRenderer,
+    NoiseRenderer,
+    PulseRenderer,
+    QuantizedNoteRenderer,
+    RangeRenderer,
+    ThresholdRenderer,
+    TrendRenderer,
+)
 from .range import (
     Bounds,
     BoundsStrategy,
@@ -24,6 +33,7 @@ __all__ = [
     "AudibleChart",
     "Bounds",
     "BoundsStrategy",
+    "CategoryRenderer",
     "ChartViewport",
     "CompositeRenderer",
     "DataRenderer",
@@ -34,9 +44,15 @@ __all__ = [
     "IterableDataSource",
     "MappedRenderer",
     "MinMaxStrategy",
+    "NoiseRenderer",
     "PanRenderer",
+    "PulseRenderer",
+    "QuantizedNoteRenderer",
+    "RangeRenderer",
     "RenderContext",
     "Track",
+    "ThresholdRenderer",
+    "TrendRenderer",
     "VolumeRenderer",
     "WaveformRenderer",
     "scaler",

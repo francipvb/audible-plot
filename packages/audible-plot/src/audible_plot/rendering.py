@@ -245,7 +245,11 @@ class PanRenderer[T](DataRenderer[T]):
             pan_frames = math.ceil(num_samples * self._slide_time)
             pan = self._map_pan(context, previous)
             pan_end = self._map_pan(context, current)
-            pan = numpy.linspace(pan, pan_end, pan_frames, endpoint=True)
+            pan = (
+                numpy.linspace(pan, pan_end, pan_frames, endpoint=True)
+                if pan_frames
+                else pan_end
+            )
         else:
             pan = self._map_pan(context, current)
         return buffer.pan(pan)

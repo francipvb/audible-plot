@@ -338,6 +338,8 @@ class _PanAudioStream(_WrappedStream, AudioStream):
     def read(self, frames: int) -> AudioBuffer:
         with self._lock:
             sample = self.stream.read(frames)
+            if len(sample) == 0:
+                return sample
             pan = self._get_pan(len(sample))
             left = sample[..., 0]
             right = sample[..., 1]
@@ -386,6 +388,8 @@ class _VolumeAudioStream(_WrappedStream):
     def read(self, frames: int) -> AudioBuffer:
         with self._lock:
             buffer = self.stream.read(frames)
+            if len(buffer) == 0:
+                return buffer
             volume = self._get_volume(len(buffer))
             return cast(AudioBuffer, buffer * volume)
 
@@ -407,7 +411,7 @@ class _VolumeAudioStream(_WrappedStream):
                         np.concat([vol, following], axis=0),
                     )
                 else:
-                    self._pos = pos_end - 1
+                    self._pos = pos_end
                     return vol
             case _:
                 raise TypeError("Invalid volume value.")

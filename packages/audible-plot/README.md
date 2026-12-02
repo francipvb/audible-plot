@@ -56,11 +56,53 @@ chart.viewport(offset=0).play()
 - `IterableDataSource[T]`: fuente construida desde un iterable, con datos iniciales opcionales.
 - `Track[S, T]`: nombre, descripción, renderizador y mapeador opcional de `S` a `T`.
 - `WaveformRenderer[T]`: genera ondas seno, cuadrada, diente de sierra, triangular o silencio.
+- `TrendRenderer`, `PulseRenderer`, `ThresholdRenderer`, `RangeRenderer`,
+  `CategoryRenderer`, `QuantizedNoteRenderer` y `NoiseRenderer`: otras formas
+  de representar valores, cambios y eventos, detalladas abajo.
 - `MinMaxStrategy` y `FixedBoundsStrategy`: calculan o fijan límites usados por los mapeadores.
 - `scaler(key, strategy=None)`: extrae un valor y lo normaliza según los límites.
 - `AudibleChart[T]` y `ChartViewport[T]`: configuran las pistas y producen un stream reproducible; el viewport acepta offsets positivos y negativos, tamaño y opción de seguimiento.
 
 Los detalles de composición y lectura de los streams están en [`audible-streams`](../audible-streams/README.md).
+
+## Renderers adicionales
+
+Todos implementan `DataRenderer`, admiten `.pan()`, `.volume()` y `Track`, y
+generan exactamente el número de muestras solicitado. Los mapeadores normalizados
+reciben `(context, fila)` y pueden construirse con `scaler`; sus resultados finitos
+se limitan a 0–1. Los extractores reciben una fila y devuelven un valor sin
+normalizar. Se rechazan resultados no finitos de extractores o mapeadores y
+configuraciones inválidas; el mapeador es responsable de validar sus propias entradas.
+
+| Renderer | Entrada y sonido | Opciones y comportamiento |
+| --- | --- | --- |
+| `TrendRenderer(extract, change_range=10.0, frequency=FloatBounds(220.0, 880.0))` | Cambio entre filas como barrido de tono. | Sube o baja desde el centro del rango; `change_range` define la variación que alcanza un extremo. Sin fila anterior o sin cambio hay silencio. |
+| `PulseRenderer(mapper, min_pulses=1, max_pulses=8, frequency=440.0, duty_cycle=0.4)` | Un valor normalizado determina el número de pulsos en la fila. | Redondea al entero más cercano, con empates hacia arriba. Para bloques cortos limita el número a `max(1, num_samples // 2)`; cero muestras produce audio vacío. |
+| `ThresholdRenderer(extract, threshold, entry_frequency=880.0, exit_frequency=440.0, duration=0.15)` | Señal breve al cruzar un umbral superior. | Entrada: anterior < umbral ≤ actual; salida: actual < umbral ≤ anterior. `duration` es la fracción de la fila ocupada por la señal; el resto es silencio. Sin fila anterior no hay señal. |
+| `RangeRenderer(lower, upper, bounds, frequency=FloatBounds(220.0, 880.0))` | Dos tonos simultáneos: extremo inferior a la izquierda y superior a la derecha. | Usa la misma estrategia de límites para ambos valores y rechaza intervalos invertidos. El intervalo no implica una incertidumbre estadística. |
+| `CategoryRenderer(extract, frequencies)` | La categoría selecciona un tono sinusoidal de un diccionario categoría–frecuencia. | Las categorías desconocidas producen `ValueError`. |
+| `QuantizedNoteRenderer(mapper, notes=...)` | Un valor normalizado selecciona una nota de una lista ordenada de frecuencias en Hz. | Por defecto usa do mayor desde do4 hasta do5; redondea al índice más cercano, con empates hacia arriba. |
+| `NoiseRenderer(mapper, seed=None)` | Ruido blanco cuya amplitud depende de un valor de incertidumbre normalizado e independiente. | Con una semilla entera no negativa, genera la misma textura para cada bloque de igual tamaño, incluso tras reiniciar; sin semilla no se garantiza repetibilidad. |
+
+Las frecuencias configuradas deben ser positivas y menores que la mitad de
+44.100 Hz. La duración de cada fila sigue fijada por el viewport en un segundo.
+Los renderers de eventos permanecen silenciosos mientras una pista continua
+espera datos nuevos.
+
+Por ejemplo, para indicar cruces de una temperatura máxima:
+
+```python
+from audible_plot import ThresholdRenderer, Track
+
+alerta = Track(
+    name="Alerta de temperatura",
+    description="Entrada y salida del umbral de 28 °C",
+    renderer=ThresholdRenderer(lambda row: row["maxima"], threshold=28.0),
+)
+```
+
+Los [ejemplos del workspace](../../README.md#ejemplos-con-datos-simulados)
+muestran los siete renderers con datos ficticios.
 
 ## Desarrollo
 

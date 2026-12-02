@@ -1,10 +1,14 @@
 """Inflacion mensual ficticia expresada como variacion porcentual de precios."""
 
+import argparse
+
 from audible_plot import (
     AudibleChart,
     FixedBoundsStrategy,
     FloatBounds,
     IterableDataSource,
+    PulseRenderer,
+    QuantizedNoteRenderer,
     Track,
     WaveformRenderer,
     scaler,
@@ -28,10 +32,30 @@ DATOS = [
 ]
 
 
-def crear_grafico():
+def crear_grafico(modo="original"):
     filas = [{"inflacion": valor} for _, valor in DATOS]
     source = IterableDataSource(iterable=(), initial_data=filas)
     escala = FixedBoundsStrategy(FloatBounds(0.0, 10.0))
+
+    if modo == "pulsos":
+        renderer = PulseRenderer(scaler("inflacion", escala))
+    elif modo == "notas":
+        renderer = QuantizedNoteRenderer(scaler("inflacion", escala))
+    elif modo != "original":
+        raise ValueError(f"Modo desconocido: {modo}")
+    else:
+        renderer = None
+
+    if renderer is not None:
+        return AudibleChart(
+            "Inflacion mensual simulada",
+            source,
+            inflacion=Track(
+                name=modo,
+                description="Inflacion simulada",
+                renderer=renderer.volume(0.3),
+            ),
+        )
 
     return AudibleChart(
         "Inflacion mensual simulada",
@@ -48,12 +72,22 @@ def crear_grafico():
     )
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--modo", choices=("original", "pulsos", "notas"), default="original"
+    )
+    modo = parser.parse_args(argv).modo
     print("Inflacion mensual ficticia: variacion porcentual respecto del mes anterior.")
-    print("Un mes por segundo; una inflacion mayor produce un sonido mas agudo.")
+    descripciones = {
+        "original": "Una inflacion mayor produce un sonido mas agudo.",
+        "pulsos": "Una inflacion mayor produce mas pulsos, de 1 a 8 por mes.",
+        "notas": "Una inflacion mayor selecciona notas mas agudas de una escala.",
+    }
+    print(f"Un mes por segundo; escala fija de 0 a 10 %. {descripciones[modo]}")
     for mes, valor in DATOS:
         print(f"{mes}: {valor:g} %")
-    crear_grafico().viewport(offset=0).play()
+    crear_grafico(modo).viewport(offset=0).play()
 
 
 if __name__ == "__main__":

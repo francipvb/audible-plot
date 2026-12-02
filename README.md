@@ -92,6 +92,40 @@ uv run python examples\pobreza.py
 En todos, un valor mayor produce un tono más agudo. Los valores fuera de la escala
 fija se limitan a sus extremos; puedes editar los datos de cada script para experimentar.
 
+También puedes elegir otros modos de sonificación sin modificar los datos originales:
+
+```powershell
+uv run python examples\temperatura.py --modo tendencia
+uv run python examples\temperatura.py --modo umbral
+uv run python examples\temperatura.py --modo rango
+uv run python examples\inflacion.py --modo pulsos
+uv run python examples\inflacion.py --modo notas
+uv run python examples\pobreza.py --modo categorias
+uv run python examples\pobreza.py --modo ruido
+```
+
+La tendencia indica la dirección del cambio; el umbral avisa cuando la máxima
+alcanza o baja de 28 °C; y el rango presenta mínima y máxima en canales separados.
+Los modos de inflación representan el valor con pulsos o notas musicales. Los de
+pobreza usan categorías ficticias o ruido cuya intensidad representa una
+incertidumbre simulada independiente del porcentaje. Sin `--modo` se conserva
+el sonido original. Cada script muestra la interpretación al ejecutarse.
+
+También hay ejemplos que **combinan pistas** con los nuevos renderers:
+
+```powershell
+uv run python examples\calidad_aire.py
+uv run python examples\transporte.py
+```
+
+- Calidad del aire: rango estéreo de concentración de partículas, tendencia,
+  aviso al cruzar un umbral ilustrativo y ruido de incertidumbre ficticia.
+- Transporte: pulsos de retraso, notas de ocupación y tonos para el estado del
+  servicio. Los datos son ficticios y cada fila representa una hora.
+
+Todos los valores y umbrales son ilustrativos, no mediciones ni recomendaciones.
+Para distinguir mejor las pistas estéreo conviene usar auriculares.
+
 ## Desarrollo y pruebas
 
 Desde la raíz del repositorio:
