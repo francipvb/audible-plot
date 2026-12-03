@@ -14,7 +14,7 @@ from .streams import (
 
 
 class WaveformType(StrEnum):
-    """Tipos de formas de onda disponibles para renderizar."""
+    """Waveform types available for rendering."""
 
     SINE = "sine"
     SQUARE = "square"
@@ -24,7 +24,7 @@ class WaveformType(StrEnum):
 
 
 class WaveformGenerator:
-    """Generador de formas de onda que produce un array de numpy con la forma de onda correspondiente a un valor numérico."""
+    """Generate waveforms as NumPy arrays."""
 
     def __init__(self):
         self._time = 0

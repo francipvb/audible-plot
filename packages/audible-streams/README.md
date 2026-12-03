@@ -1,8 +1,10 @@
 # `audible-streams`
 
-`audible-streams` ofrece primitivas para crear y consumir audio como bloques estéreo de `float64`. Un stream se lee por cantidad de frames y se puede componer con otros streams.
+`audible-streams` provides primitives for creating and consuming audio as
+stereo `float64` blocks. A stream is read by frame count and can be composed
+with other streams.
 
-## Generar y leer una onda
+## Generate and read a waveform
 
 ```python
 from audible_streams import WaveformGenerator, WaveformType
@@ -13,12 +15,13 @@ tone = WaveformGenerator().chunk(
     f_start=440.0,
 )
 buffer = tone.read(1024)
-print(buffer.shape)  # (1024, 2): frames estéreo
+print(buffer.shape)  # (1024, 2): stereo frames
 ```
 
-`WaveformGenerator.chunk()` crea una onda evaluada al leerla. Los tipos disponibles son `SINE`, `SQUARE`, `SAWTOOTH`, `TRIANGLE` y `SILENCE`.
+`WaveformGenerator.chunk()` creates a waveform evaluated when read. Available
+types are `SINE`, `SQUARE`, `SAWTOOTH`, `TRIANGLE`, and `SILENCE`.
 
-## Componer y transformar
+## Compose and transform
 
 ```python
 from audible_streams import WaveformGenerator, WaveformType
@@ -30,29 +33,34 @@ right = generator.chunk(WaveformType.TRIANGLE, 44100, 660.0).pan(0.5).volume(0.2
 (left + right).play()
 ```
 
-- `stream + other` mezcla streams concurrentemente.
-- `stream | other` concatena streams en secuencia.
-- `.pan(value)` controla la posición estéreo y `.volume(value)` ajusta amplitud.
-- `stream.read(frames)` devuelve hasta esa cantidad de frames como un array estéreo.
+- `stream + other` mixes streams concurrently.
+- `stream | other` concatenates streams in sequence.
+- `.pan(value)` controls the stereo position and `.volume(value)` adjusts amplitude.
+- `stream.read(frames)` returns up to that many frames as a stereo array.
 
-La mezcla promedia los buffers para ayudar a evitar clipping. `play()` abre la salida mediante PyAudio; para pruebas automatizadas conviene leer buffers y comprobar sus dimensiones/valores sin llamar a `play()`.
+Mixing averages the buffers to help avoid clipping. `play()` opens an output
+through PyAudio; automated tests should read buffers and check their shapes and
+values without calling `play()`.
 
-## Tipos principales
+## Main types
 
-- `AudioStream`: interfaz de lectura y reproducción.
-- `AudioChunk`, `MonoAudioChunk` y `WritableAudioChunk`: streams respaldados por buffers.
-- `ConcatAudioStream`, `MixAudioStream` y `GeneratedAudioStream`: composición y generación.
-- `WaveformGenerator` y `WaveformType`: síntesis de formas de onda.
+- `AudioStream`: reading and playback interface.
+- `AudioChunk`, `MonoAudioChunk`, and `WritableAudioChunk`: buffer-backed streams.
+- `ConcatAudioStream`, `MixAudioStream`, and `GeneratedAudioStream`: composition
+  and generation.
+- `WaveformGenerator` and `WaveformType`: waveform synthesis.
 
-## Desarrollo y requisitos
+## Development and requirements
 
-Desde la raíz del workspace:
+From the workspace root:
 
 ```powershell
 uv sync
 uv run python -m unittest discover -v
 ```
 
-El paquete requiere Python 3.12 o posterior, NumPy y PyAudio. La salida audible requiere además un dispositivo de audio configurado y disponible. Los tests del workspace no deben depender de hardware.
+The package requires Python 3.12 or later, NumPy, and PyAudio. Audible output
+also requires a configured and available audio device. Workspace tests should
+not depend on hardware.
 
-La frecuencia de salida de `AudioStream.play()` es actualmente 44,1 kHz y dos canales.
+`AudioStream.play()` currently outputs two channels at 44.1 kHz.

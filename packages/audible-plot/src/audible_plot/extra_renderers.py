@@ -75,16 +75,20 @@ class TrendRenderer[T](DataRenderer[T]):
         extract: Callable[[T], float],
         *,
         change_range: float = 10.0,
-        frequency: FloatBounds = FloatBounds(220.0, 880.0),
+        frequency: FloatBounds | None = None,
     ) -> None:
         self._extract = extract
         self._change_range = _finite(change_range, "change_range")
         if self._change_range <= 0:
             raise ValueError("change_range must be positive.")
-        self._frequency = _frequencies(frequency)
+        self._frequency = _frequencies(frequency or FloatBounds(220.0, 880.0))
 
     def render(
-        self, context: RenderContext, num_samples: int, current: T, previous: T | None = None
+        self,
+        context: RenderContext,
+        num_samples: int,
+        current: T,
+        previous: T | None = None,
     ) -> AudioStream:
         n = _samples(num_samples)
         value = _finite(self._extract(current), "current value")
@@ -133,7 +137,11 @@ class PulseRenderer[T](DataRenderer[T]):
         self._duty = duty_cycle
 
     def render(
-        self, context: RenderContext, num_samples: int, current: T, previous: T | None = None
+        self,
+        context: RenderContext,
+        num_samples: int,
+        current: T,
+        previous: T | None = None,
     ) -> AudioStream:
         n = _samples(num_samples)
         value = _normal(self._mapper(context, current))
@@ -173,7 +181,11 @@ class ThresholdRenderer[T](DataRenderer[T]):
             raise ValueError("entry and exit frequencies must differ.")
 
     def render(
-        self, context: RenderContext, num_samples: int, current: T, previous: T | None = None
+        self,
+        context: RenderContext,
+        num_samples: int,
+        current: T,
+        previous: T | None = None,
     ) -> AudioStream:
         n = _samples(num_samples)
         value = _finite(self._extract(current), "current value")
@@ -199,15 +211,19 @@ class RangeRenderer[T](DataRenderer[T]):
         upper: Callable[[T], float],
         bounds: BoundsStrategy[T, FloatBounds],
         *,
-        frequency: FloatBounds = FloatBounds(220.0, 880.0),
+        frequency: FloatBounds | None = None,
     ) -> None:
         self._lower = lower
         self._upper = upper
         self._bounds = bounds
-        self._frequency = _frequencies(frequency)
+        self._frequency = _frequencies(frequency or FloatBounds(220.0, 880.0))
 
     def render(
-        self, context: RenderContext, num_samples: int, current: T, previous: T | None = None
+        self,
+        context: RenderContext,
+        num_samples: int,
+        current: T,
+        previous: T | None = None,
     ) -> AudioStream:
         n = _samples(num_samples)
         lower = _finite(self._lower(current), "lower value")
@@ -230,7 +246,9 @@ class RangeRenderer[T](DataRenderer[T]):
 class CategoryRenderer[T, K: Hashable](DataRenderer[T]):
     """Map categories to explicit sine-tone frequencies."""
 
-    def __init__(self, extract: Callable[[T], K], frequencies: Mapping[K, float]) -> None:
+    def __init__(
+        self, extract: Callable[[T], K], frequencies: Mapping[K, float]
+    ) -> None:
         if not frequencies:
             raise ValueError("frequencies must not be empty.")
         self._extract = extract
@@ -239,7 +257,11 @@ class CategoryRenderer[T, K: Hashable](DataRenderer[T]):
         }
 
     def render(
-        self, context: RenderContext, num_samples: int, current: T, previous: T | None = None
+        self,
+        context: RenderContext,
+        num_samples: int,
+        current: T,
+        previous: T | None = None,
     ) -> AudioStream:
         n = _samples(num_samples)
         category = self._extract(current)
@@ -256,7 +278,14 @@ class QuantizedNoteRenderer[T](DataRenderer[T]):
         mapper: FloatMapper[T],
         *,
         notes: Sequence[float] = (
-            261.63, 293.66, 329.63, 349.23, 392.0, 440.0, 493.88, 523.25
+            261.63,
+            293.66,
+            329.63,
+            349.23,
+            392.0,
+            440.0,
+            493.88,
+            523.25,
         ),
     ) -> None:
         if not notes:
@@ -267,7 +296,11 @@ class QuantizedNoteRenderer[T](DataRenderer[T]):
             raise ValueError("notes must be strictly increasing.")
 
     def render(
-        self, context: RenderContext, num_samples: int, current: T, previous: T | None = None
+        self,
+        context: RenderContext,
+        num_samples: int,
+        current: T,
+        previous: T | None = None,
     ) -> AudioStream:
         n = _samples(num_samples)
         value = _normal(self._mapper(context, current))
@@ -285,7 +318,11 @@ class NoiseRenderer[T](DataRenderer[T]):
         self._seed = seed
 
     def render(
-        self, context: RenderContext, num_samples: int, current: T, previous: T | None = None
+        self,
+        context: RenderContext,
+        num_samples: int,
+        current: T,
+        previous: T | None = None,
     ) -> AudioStream:
         n = _samples(num_samples)
         intensity = _normal(self._mapper(context, current))

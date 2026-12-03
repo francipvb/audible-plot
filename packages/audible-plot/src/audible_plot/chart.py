@@ -28,7 +28,7 @@ _IDLE_DURATION = 0.2
 
 @dataclass(kw_only=True, frozen=True, slots=True)
 class Track[S, T]:
-    """Configuración de un renderizador para una gráfica audible."""
+    """Renderer configuration for an audible chart."""
 
     name: str
     description: str
@@ -38,7 +38,7 @@ class Track[S, T]:
 
 
 class AudibleChart[T]:
-    """Configura fuentes de datos y pistas para generar una gráfica audible."""
+    """Configure data sources and tracks to generate an audible chart."""
 
     def __init__(
         self,
@@ -68,12 +68,12 @@ class AudibleChart[T]:
         size: int | None = None,
         follow: bool | None = None,
     ) -> ChartViewport[T]:
-        """Crea un stream de audio para un segmento de los datos."""
+        """Create an audio stream for a segment of the data."""
         return ChartViewport(self, offset, size, follow)
 
 
 class ChartViewport[T](GeneratedAudioStream, DataListener[T]):
-    """Stream que convierte las filas de una fuente en audio."""
+    """Stream that converts source rows into audio."""
 
     def __init__(
         self,
@@ -82,9 +82,9 @@ class ChartViewport[T](GeneratedAudioStream, DataListener[T]):
         size: int | None = None,
         follow: bool | None = None,
     ) -> None:
-        if not isinstance(offset, int):
+        if not isinstance(offset, int): # type: ignore
             raise TypeError("Viewport offset must be an integer.")
-        if size is not None and not isinstance(size, int):
+        if size is not None and not isinstance(size, int): # type: ignore
             raise TypeError("Viewport size must be an integer.")
         if size is not None and size < 0:
             raise ValueError("Viewport size must be non-negative.")

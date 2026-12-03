@@ -20,15 +20,15 @@ class AudioStream(ABC):
 
     @abstractmethod
     def read(self, frames: int) -> AudioBuffer:
-        """Retorna un chunk de audio."""
+        """Return a chunk of audio."""
         raise NotImplementedError
 
     def close(self) -> None:
-        """Cierra el stream y libera recursos."""
+        """Close the stream and release resources."""
         self.reset()
 
     def reset(self) -> None:
-        """Resetea el stream a su estado inicial."""
+        """Reset the stream to its initial state."""
 
     @final
     def pan(self, pan: _FloatOrArray) -> AudioStream:
@@ -37,7 +37,6 @@ class AudioStream(ABC):
     def volume(self, vol: _FloatOrArray) -> AudioStream:
         return _VolumeAudioStream(self, vol)
 
-    @final
     def play(self) -> None:
         pa = pyaudio.PyAudio()
 
@@ -79,14 +78,14 @@ class AudioStream(ABC):
 class SeekableAudioStream(AudioStream):
     @abstractmethod
     def seek(self, frames: int) -> None:
-        """Mueve la posición del stream a un frame específico."""
+        """Move the stream position to a specific frame."""
         raise NotImplementedError
 
 
 class SingleChannelAudioStream(AudioStream):
     @abstractmethod
     def read_single_channel(self, frames: int) -> MonoAudioBuffer:
-        """Lee un chunk de audio en mono (1 canal)."""
+        """Read a mono (single-channel) audio chunk."""
         raise NotImplementedError
 
     @final
@@ -278,13 +277,13 @@ class MixAudioStream(AudioStream):
         if len(buffers) == 0:
             out = np.zeros((0, 2), np.float64)
         else:
-            # Vemos que todos los buffers tengan la misma cantidad de frames, y si no, rellenamos con ceros.
+            # Pad shorter buffers with zeros so all have the same frame count.
             max_frames = max(len(buffer) for buffer in buffers)
             out = np.zeros((max_frames, 2), np.float64)
             for buffer in buffers:
                 out[: len(buffer)] += buffer
 
-            # Normalizamos el buffer para evitar clipping.
+            # Normalize the buffer to avoid clipping.
             out /= len(buffers)
 
         return cast(AudioBuffer, out)

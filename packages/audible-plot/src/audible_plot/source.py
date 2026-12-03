@@ -47,25 +47,25 @@ type _InitialData[T] = (
 
 
 class DataListener[T](abc.ABC):
-    """Interfaz para representar un listener de datos que puede ser notificado de nuevas filas."""
+    """Interface for a data listener that can be notified of new rows."""
 
     @abc.abstractmethod
     async def on_new_row(self, row: T) -> None:  # pragma: no cover
-        """Notifica al listener de una nueva fila de datos."""
+        """Notify the listener of a new data row."""
         raise NotImplementedError
 
     async def on_new_data(self, data: Sequence[T]) -> None:
-        """Notifica al listener de un nuevo DataFrame completo."""
+        """Notify the listener of a new complete data snapshot."""
 
     async def on_stop(self) -> None:
-        """Notifica al listener que la fuente de datos se ha detenido."""
+        """Notify the listener that the data source has stopped."""
 
     async def on_start(self) -> None:
-        """Notifica al listener que la fuente de datos se ha iniciado."""
+        """Notify the listener that the data source has started."""
 
 
 class DataListenerContainer[T](DataListener[T]):
-    """Contenedor para manejar múltiples listeners de datos."""
+    """Container for managing multiple data listeners."""
 
     def __init__(
         self,
@@ -83,7 +83,7 @@ class DataListenerContainer[T](DataListener[T]):
     async def _subscribe(
         self, listener: DataListener[T], sub_id: Hashable
     ) -> AsyncDisposable:
-        """Agrega un nuevo listener al contenedor."""
+        """Add a listener to the container."""
         async with self._lock:
             if sub_id not in self._listeners:
                 self._listeners[sub_id] = listener
@@ -96,7 +96,7 @@ class DataListenerContainer[T](DataListener[T]):
         return AsyncDisposable.create(dispose)
 
     async def subscribe(self, listener: DataListener[T]) -> AsyncDisposable:
-        """Agrega un nuevo listener al contenedor."""
+        """Add a listener to the container."""
         sub_id = id(listener)
         return await self._subscribe(listener, sub_id)
 
@@ -176,7 +176,7 @@ class DataListenerContainer[T](DataListener[T]):
 
 @dataclass(kw_only=True, frozen=True, slots=True)
 class AnonymousDataListener[T](DataListener[T]):
-    """Representa una suscripción a una fuente de datos."""
+    """Represent a subscription to a data source."""
 
     new_row: _RowCallback[T]
     new_data: _DataCallback[T] | None = None
@@ -212,42 +212,42 @@ class AnonymousDataListener[T](DataListener[T]):
 
 
 class DataSourceError(Exception):
-    """Excepción personalizada para errores relacionados con la fuente de datos."""
+    """Base exception for data source errors."""
 
 
 class DataNotReadyError(DataSourceError):
-    """Excepción personalizada para indicar que los datos no están listos."""
+    """Raised when data is not ready."""
 
 
 class DataSourceAlreadyStartedError(DataSourceError):
-    """Excepción personalizada para indicar que la fuente de datos ya está iniciada."""
+    """Raised when the data source is already started."""
 
 
 class DataSourceAlreadyStoppedError(DataSourceError):
-    """Excepción personalizada para indicar que la fuente de datos ya está detenida."""
+    """Raised when the data source is already stopped."""
 
 
 class InvalidPushCall(DataSourceError):
-    """Arrojada cuando se llama a push de manera incorrecta."""
+    """Raised when push is called incorrectly."""
 
 
 class DataSource[T](AsyncIterable[T], abc.ABC):
-    """Interfaz para representar una fuente de datos en una gráfica audible."""
+    """Interface for a data source in an audible chart."""
 
     def __init__(self):
         super().__init__()
         self._listeners = self.get_listener_container()
 
     def get_listener_container(self) -> DataListenerContainer[T]:
-        """Devuelve el contenedor de listeners asociado a esta fuente de datos."""
+        """Return the listener container associated with this data source."""
         return DataListenerContainer(concurrent=True, locked=True)
 
     @property
     @abc.abstractmethod
     def data(self) -> Sequence[T]:  # pragma: no cover
-        """Devuelve los datos actuales de la fuente.
+        """Return the current source data.
 
-        Arroja DataNotReadyError si los datos no están listos para ser accedidos.
+        Raise DataNotReadyError if the data is not ready to be accessed.
         """
         raise NotImplementedError
 
@@ -258,7 +258,7 @@ class DataSource[T](AsyncIterable[T], abc.ABC):
         stop_callback: Callable[[], Awaitable[None] | None] | None = None,
         start_callback: Callable[[], Awaitable[None] | None] | None = None,
     ) -> AsyncDisposable:
-        """Registra un callback para ser llamado cuando se agregue una nueva fila de datos."""
+        """Register a callback to be called when a new data row is added."""
         if isinstance(new_row, DataListener):
             listener = typing.cast(DataListener[T], new_row)
         else:
@@ -281,24 +281,24 @@ class DataSource[T](AsyncIterable[T], abc.ABC):
 
     @abc.abstractmethod
     async def start(self) -> None:  # pragma: no cover
-        """Inicia la fuente de datos.
+        """Start the data source.
 
-        Arroja DataSourceAlreadyStartedError si la fuente de datos ya está iniciada.
+        Raise DataSourceAlreadyStartedError if the source is already started.
         """
         raise NotImplementedError
 
     @abc.abstractmethod
     async def stop(self) -> None:  # pragma: no cover
-        """Detiene la fuente de datos.
+        """Stop the data source.
 
-        Arroja DataSourceAlreadyStoppedError si la fuente de datos ya está detenida.
+        Raise DataSourceAlreadyStoppedError if the source is already stopped.
         """
         raise NotImplementedError
 
     @property
     @abc.abstractmethod
     def is_running(self) -> bool:  # pragma: no cover
-        """Indica si la fuente de datos está actualmente en ejecución."""
+        """Indicate whether the data source is currently running."""
         raise NotImplementedError
 
     if typing.TYPE_CHECKING:  # pragma: no cover
@@ -338,11 +338,11 @@ class DataSource[T](AsyncIterable[T], abc.ABC):
         await self.stop()
 
     def map_rows[R](self, mapper: _RowMapper[T, R]) -> DataSource[R]:
-        """Devuelve una nueva fuente de datos que aplica un mapeo a cada fila."""
+        """Return a new data source that maps each row."""
         return RowMappedDataSource(self, mapper)
 
     def map_data[R](self, mapper: _DataMapper[T, R]) -> DataSource[R]:
-        """Devuelve una nueva fuente de datos que aplica un mapeo al DataFrame completo."""
+        """Return a new data source that maps the complete data snapshot."""
         return DataMappedDataSource(self, mapper)
 
     def viewport(

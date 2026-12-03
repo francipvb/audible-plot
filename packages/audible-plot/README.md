@@ -1,19 +1,26 @@
 # `audible-plot`
 
-`audible-plot` convierte filas de datos en streams de audio. Su API combina una fuente (`DataSource`), una o más pistas (`Track`) y renderizadores (`DataRenderer`).
+`audible-plot` converts data rows into audio streams. Its API combines a
+source (`DataSource`), one or more tracks (`Track`), and renderers
+(`DataRenderer`).
 
-## Flujo de datos
+## Data flow
 
-1. Una `DataSource` mantiene datos actuales y notifica a listeners cuando empieza, recibe una fila o se detiene.
-2. `AudibleChart` asocia la fuente con pistas con nombre.
-3. Cada pista puede mapear una fila a un valor renderizable y convertirlo en audio.
-4. `chart.viewport(offset, size, follow)` crea un stream sobre un segmento de filas. `play()` inicia la fuente, reproduce el audio y detiene la fuente al finalizar.
+1. A `DataSource` maintains current data and notifies listeners when it starts,
+   receives a row, or stops.
+2. `AudibleChart` associates the source with named tracks.
+3. Each track can map a row to a renderable value and convert it into audio.
+4. `chart.viewport(offset, size, follow)` creates a stream over a segment of
+   rows. `play()` starts the source, plays the audio, and stops the source when
+   playback ends.
 
-Las fuentes existentes incluyen `IterableDataSource`, que acepta un iterable normal o asíncrono y puede recibir un conjunto inicial de datos.
-`follow=None` sigue las filas nuevas cuando el viewport no tiene tamaño fijo o usa un offset negativo cuyo tamaño coincide con su distancia desde el final. Puede forzarse con `follow=True` o `follow=False`.
-`ChartViewport.reset()` vuelve a emitir las filas que el viewport ya recibió.
+Available sources include `IterableDataSource`, which accepts a synchronous or
+asynchronous iterable and optional initial data. `follow=None` follows new rows
+when the viewport has no fixed size or uses a negative offset whose size equals
+its distance from the end. Use `follow=True` or `follow=False` to override this.
+`ChartViewport.reset()` replays rows the viewport has already received.
 
-## Ejemplo
+## Example
 
 ```python
 from audible_plot import (
@@ -35,8 +42,8 @@ chart = AudibleChart(
     "Demo",
     source,
     value=Track(
-        name="Valor",
-        description="El valor controla la frecuencia.",
+        name="Value",
+        description="The value controls the frequency.",
         renderer=WaveformRenderer(
             waveform_type=WaveformType.SINE,
             frequency=FloatBounds(220.0, 880.0),
@@ -48,76 +55,82 @@ chart = AudibleChart(
 chart.viewport(offset=0).play()
 ```
 
-`scaler("value")` normaliza los valores observados en la fuente y el rango de frecuencia los convierte en frecuencias audibles. Las filas se reproducen en orden; el ejemplo usa datos locales, pero una fuente puede entregar datos de forma asíncrona.
+`scaler("value")` normalizes values observed in the source, and the frequency
+range maps them to audible frequencies. Rows are played in order; the example
+uses local data, but a source can deliver data asynchronously.
 
-## API principal
+## Main API
 
-- `DataSource[T]`: interfaz asíncrona para datos y suscripciones.
-- `IterableDataSource[T]`: fuente construida desde un iterable, con datos iniciales opcionales.
-- `Track[S, T]`: nombre, descripción, renderizador y mapeador opcional de `S` a `T`.
-- `WaveformRenderer[T]`: genera ondas seno, cuadrada, diente de sierra, triangular o silencio.
+- `DataSource[T]`: asynchronous interface for data and subscriptions.
+- `IterableDataSource[T]`: source built from an iterable, with optional initial data.
+- `Track[S, T]`: name, description, renderer, and optional mapper from `S` to `T`.
+- `WaveformRenderer[T]`: generates sine, square, sawtooth, triangle, or silent waves.
 - `TrendRenderer`, `PulseRenderer`, `ThresholdRenderer`, `RangeRenderer`,
-  `CategoryRenderer`, `QuantizedNoteRenderer` y `NoiseRenderer`: otras formas
-  de representar valores, cambios y eventos, detalladas abajo.
-- `MinMaxStrategy` y `FixedBoundsStrategy`: calculan o fijan límites usados por los mapeadores.
-- `scaler(key, strategy=None)`: extrae un valor y lo normaliza según los límites.
-- `AudibleChart[T]` y `ChartViewport[T]`: configuran las pistas y producen un stream reproducible; el viewport acepta offsets positivos y negativos, tamaño y opción de seguimiento.
+  `CategoryRenderer`, `QuantizedNoteRenderer`, and `NoiseRenderer`: additional
+  ways to represent values, changes, and events, described below.
+- `MinMaxStrategy` and `FixedBoundsStrategy`: compute or fix bounds used by mappers.
+- `scaler(key, strategy=None)`: extracts and normalizes a value using the bounds.
+- `AudibleChart[T]` and `ChartViewport[T]`: configure tracks and produce a
+  playable stream; the viewport accepts positive and negative offsets, a size,
+  and a follow option.
 
-Los detalles de composición y lectura de los streams están en [`audible-streams`](../audible-streams/README.md).
+See [`audible-streams`](../audible-streams/README.md) for stream composition
+and reading.
 
-## Renderers adicionales
+## Additional renderers
 
-Todos implementan `DataRenderer`, admiten `.pan()`, `.volume()` y `Track`, y
-generan exactamente el número de muestras solicitado. Los mapeadores normalizados
-reciben `(context, fila)` y pueden construirse con `scaler`; sus resultados finitos
-se limitan a 0–1. Los extractores reciben una fila y devuelven un valor sin
-normalizar. Se rechazan resultados no finitos de extractores o mapeadores y
-configuraciones inválidas; el mapeador es responsable de validar sus propias entradas.
+All implement `DataRenderer`, support `.pan()`, `.volume()`, and `Track`, and
+generate exactly the requested number of samples. Normalized mappers receive
+`(context, row)` and can be built with `scaler`; their finite results are
+clamped to 0–1. Extractors receive a row and return an unnormalized value.
+Non-finite extractor or mapper results and invalid configurations are rejected;
+each mapper is responsible for validating its own inputs.
 
-| Renderer | Entrada y sonido | Opciones y comportamiento |
+| Renderer | Input and sound | Options and behavior |
 | --- | --- | --- |
-| `TrendRenderer(extract, change_range=10.0, frequency=FloatBounds(220.0, 880.0))` | Cambio entre filas como barrido de tono. | Sube o baja desde el centro del rango; `change_range` define la variación que alcanza un extremo. Sin fila anterior o sin cambio hay silencio. |
-| `PulseRenderer(mapper, min_pulses=1, max_pulses=8, frequency=440.0, duty_cycle=0.4)` | Un valor normalizado determina el número de pulsos en la fila. | Redondea al entero más cercano, con empates hacia arriba. Para bloques cortos limita el número a `max(1, num_samples // 2)`; cero muestras produce audio vacío. |
-| `ThresholdRenderer(extract, threshold, entry_frequency=880.0, exit_frequency=440.0, duration=0.15)` | Señal breve al cruzar un umbral superior. | Entrada: anterior < umbral ≤ actual; salida: actual < umbral ≤ anterior. `duration` es la fracción de la fila ocupada por la señal; el resto es silencio. Sin fila anterior no hay señal. |
-| `RangeRenderer(lower, upper, bounds, frequency=FloatBounds(220.0, 880.0))` | Dos tonos simultáneos: extremo inferior a la izquierda y superior a la derecha. | Usa la misma estrategia de límites para ambos valores y rechaza intervalos invertidos. El intervalo no implica una incertidumbre estadística. |
-| `CategoryRenderer(extract, frequencies)` | La categoría selecciona un tono sinusoidal de un diccionario categoría–frecuencia. | Las categorías desconocidas producen `ValueError`. |
-| `QuantizedNoteRenderer(mapper, notes=...)` | Un valor normalizado selecciona una nota de una lista ordenada de frecuencias en Hz. | Por defecto usa do mayor desde do4 hasta do5; redondea al índice más cercano, con empates hacia arriba. |
-| `NoiseRenderer(mapper, seed=None)` | Ruido blanco cuya amplitud depende de un valor de incertidumbre normalizado e independiente. | Con una semilla entera no negativa, genera la misma textura para cada bloque de igual tamaño, incluso tras reiniciar; sin semilla no se garantiza repetibilidad. |
+| `TrendRenderer(extract, change_range=10.0, frequency=FloatBounds(220.0, 880.0))` | Change between rows as a pitch sweep. | Rises or falls from the middle of the range; `change_range` defines the change that reaches an endpoint. Silent without a previous row or when unchanged. |
+| `PulseRenderer(mapper, min_pulses=1, max_pulses=8, frequency=440.0, duty_cycle=0.4)` | A normalized value determines the number of pulses per row. | Rounds to the nearest integer, with ties rounded up. Short blocks cap the count at `max(1, num_samples // 2)`; zero samples produce empty audio. |
+| `ThresholdRenderer(extract, threshold, entry_frequency=880.0, exit_frequency=440.0, duration=0.15)` | A short signal when crossing an upper threshold. | Entry: previous < threshold ≤ current; exit: current < threshold ≤ previous. `duration` is the fraction of the row occupied by the signal; the remainder is silent. No signal without a previous row. |
+| `RangeRenderer(lower, upper, bounds, frequency=FloatBounds(220.0, 880.0))` | Two simultaneous tones: lower bound on the left and upper bound on the right. | Uses the same bounds strategy for both values and rejects inverted intervals. The interval does not imply statistical uncertainty. |
+| `CategoryRenderer(extract, frequencies)` | The category selects a sine tone from a category-to-frequency mapping. | Unknown categories raise `ValueError`. |
+| `QuantizedNoteRenderer(mapper, notes=...)` | A normalized value selects a note from an ordered list of frequencies in Hz. | Defaults to C major from C4 to C5; rounds to the nearest index, with ties rounded up. |
+| `NoiseRenderer(mapper, seed=None)` | White noise whose amplitude depends on a normalized, independent uncertainty value. | With a non-negative integer seed, generates the same texture for blocks of the same size, even after reset; without a seed, repeatability is not guaranteed. |
 
-Las frecuencias configuradas deben ser positivas y menores que la mitad de
-44.100 Hz. La duración de cada fila sigue fijada por el viewport en un segundo.
-Los renderers de eventos permanecen silenciosos mientras una pista continua
-espera datos nuevos.
+Configured frequencies must be positive and below half of 44,100 Hz. The
+viewport still fixes each row's duration at one second. Event renderers remain
+silent while a continuous track waits for new data.
 
-Por ejemplo, para indicar cruces de una temperatura máxima:
+For example, to signal crossings of a maximum temperature:
 
 ```python
 from audible_plot import ThresholdRenderer, Track
 
-alerta = Track(
-    name="Alerta de temperatura",
-    description="Entrada y salida del umbral de 28 °C",
-    renderer=ThresholdRenderer(lambda row: row["maxima"], threshold=28.0),
+alert = Track(
+    name="Temperature alert",
+    description="Entry into and exit from the 28 °C threshold",
+    renderer=ThresholdRenderer(lambda row: row["maximum"], threshold=28.0),
 )
 ```
 
-Los [ejemplos del workspace](../../README.md#ejemplos-con-datos-simulados)
-muestran los siete renderers con datos ficticios.
+The [workspace examples](../../README.md#simulated-data-examples) demonstrate
+all seven renderers with fictional data.
 
-## Desarrollo
+## Development
 
-Desde la raíz del workspace:
+From the workspace root:
 
 ```powershell
 uv sync
 uv run python -m unittest discover -v
 ```
 
-Las pruebas usan fuentes locales y no necesitan un dispositivo de audio. Al cambiar una fuente o un viewport, prueba tanto la notificación de los datos iniciales como la entrega de filas nuevas. Para cambios de renderizado, verifica también el tamaño y los valores del buffer producido.
+Tests use local sources and do not require an audio device. When changing a
+source or viewport, test both initial data notification and delivery of new
+rows. For rendering changes, also verify the shape and values of the buffer.
 
-## Límites conocidos
+## Known limitations
 
-- El viewport reproduce una fila por segundo a 44,1 kHz; esos valores aún no son configurables.
-- Las pistas marcadas `is_continuous=True` repiten el último valor en intervalos de silencio entre filas.
-- Se trata de sonificación, no de una visualización gráfica en pantalla.
-- Para reproducir con `.play()` se necesita PyAudio y un dispositivo de salida disponible.
+- The viewport plays one row per second at 44.1 kHz; these values are not yet configurable.
+- Tracks marked `is_continuous=True` repeat their last value in idle intervals between rows.
+- This is sonification, not an on-screen graphical visualization.
+- Playback with `.play()` requires PyAudio and an available output device.

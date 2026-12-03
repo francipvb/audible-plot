@@ -34,7 +34,7 @@ type WaveformTypeCallback[T] = Callable[[T], WaveformType]
 
 
 class DataRenderer[T](ABC):
-    """Clase base para renderizar datos en un formato específico."""
+    """Base class for rendering data into a specific format."""
 
     @abstractmethod
     def render(
@@ -44,7 +44,7 @@ class DataRenderer[T](ABC):
         current: T,
         previous: T | None = None,
     ) -> AudioStream:
-        """Renderiza los datos. Este método debe ser implementado por las subclases."""
+        """Render the data. Subclasses must implement this method."""
         raise NotImplementedError
 
     def map_from[R](self, mapper: Callable[[R], T]) -> DataRenderer[R]:
@@ -66,7 +66,7 @@ class DataRenderer[T](ABC):
 
 
 class WaveformRenderer[T](DataRenderer[T]):
-    """Renderizador de forma de onda que convierte un valor numérico en una forma de onda representada como un array de numpy."""
+    """Convert a numeric value into a waveform represented by a NumPy array."""
 
     def __init__(
         self,
@@ -126,7 +126,7 @@ class WaveformRenderer[T](DataRenderer[T]):
             return main_buffer
 
     def _map_frequency(self, context: RenderContext, value: T) -> float:
-        """Convierte un valor numérico en una frecuencia dentro de los límites especificados."""
+        """Convert a numeric value to a frequency within the specified bounds."""
         if isinstance(self._frequency, float | int):
             return self._frequency
 
@@ -146,7 +146,7 @@ class WaveformRenderer[T](DataRenderer[T]):
 
 
 class MappedRenderer[T, R](DataRenderer[T]):
-    """Configuración para un renderizador de datos, que incluye el tipo de renderizador y sus parámetros."""
+    """Wrap a data renderer with a mapper for its input."""
 
     def __init__(
         self,
@@ -173,7 +173,7 @@ class MappedRenderer[T, R](DataRenderer[T]):
 
 
 class CompositeRenderer[T](DataRenderer[T]):
-    """Renderizador compuesto que combina múltiples renderizadores de datos en uno solo."""
+    """Combine multiple data renderers into one."""
 
     def __init__(self, *renderers: DataRenderer[T]):
         self._renderers = renderers
@@ -193,7 +193,7 @@ class CompositeRenderer[T](DataRenderer[T]):
 
 
 class PanRenderer[T](DataRenderer[T]):
-    """Un renderer que mapea un valor con el paneo del sonido."""
+    """A renderer that maps a value to audio panning."""
 
     def __init__(
         self,

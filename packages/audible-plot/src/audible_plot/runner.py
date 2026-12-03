@@ -26,7 +26,7 @@ class EngineAlreadyStartedError(RunnerError):
 
 
 class DataSourceRunner[T]:
-    """Hilo que ejecuta un bucle de eventos asyncio para manejar tareas asíncronas."""
+    """Run an asyncio event loop in a thread to handle asynchronous tasks."""
 
     def __init__(
         self,

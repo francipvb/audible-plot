@@ -13,23 +13,23 @@ from .source import RowMapper
 
 
 def _clamp[T: int | float](value: T, min_value: T, max_value: T) -> T:
-    """Limita un valor a un rango específico."""
+    """Clamp a value to a specified range."""
     return max(min_value, min(max_value, value))
 
 
 @dataclass(slots=True, frozen=True)
 class Bounds[T]:
-    """Interfaz para representar un rango de datos en una gráfica audible."""
+    """Represent bounds for data in an audible chart."""
 
     min: T
     max: T
 
 
 class FloatBounds(Bounds[float]):
-    """Representa un rango de valores de tipo T."""
+    """Represent a range of floating-point values."""
 
     def map(self, value: float) -> float:
-        """Mapea un valor dentro del rango a un número entre 0 y 1."""
+        """Map a value within the range to a number between 0 and 1."""
         if self.max == self.min:
             return 0.0
         value = self.clamp(value)
@@ -37,11 +37,11 @@ class FloatBounds(Bounds[float]):
 
     @property
     def range(self) -> float:
-        """Devuelve la diferencia entre el valor máximo y mínimo."""
+        """Return the difference between the maximum and minimum."""
         return float(self.max - self.min)
 
     def equivalence(self, value: float) -> float:
-        """Devuelve un valor equivalente dentro del rango."""
+        """Return the equivalent value within the range."""
         return self.clamp(self.min + value * self.range)
 
     def clamp(self, value: float) -> float:
@@ -63,15 +63,15 @@ class FloatBounds(Bounds[float]):
 
 
 class BoundsStrategy[T, B: Bounds[Any]](Protocol):
-    """Interfaz para representar un rango de datos en una gráfica audible."""
+    """Interface for computing bounds for data in an audible chart."""
 
     def compute(self, data: Sequence[T]) -> B:
-        """Devuelve el rango actual de datos como un objeto Range."""
+        """Return the current data bounds."""
         ...
 
 
 class MinMaxStrategy[T](BoundsStrategy[T, FloatBounds]):
-    """Implementación de AbstractDataRange que calcula el rango basado en los valores de una columna específica."""
+    """Compute bounds from values extracted from the data."""
 
     def __init__(self, *extractors: str | RowMapper[T, float]):
         self._extractors = extractors
@@ -112,7 +112,7 @@ class MinMaxStrategy[T](BoundsStrategy[T, FloatBounds]):
 
 
 class FixedBoundsStrategy[B: Bounds[Any]](BoundsStrategy[Any, B]):
-    """Implementación de AbstractDataRange que devuelve un rango fijo definido por el usuario."""
+    """Return user-defined fixed bounds."""
 
     def __init__(self, bounds: B):
         self._range = bounds
