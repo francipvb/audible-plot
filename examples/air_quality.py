@@ -51,6 +51,7 @@ def create_chart() -> AudibleChart[Measurement]:
                 lambda row: row["maximum"],
                 scale,
                 frequency=FloatBounds(220.0, 660.0),
+                smooth=True,
             ).volume(0.7),
         ),
         trend=Track(

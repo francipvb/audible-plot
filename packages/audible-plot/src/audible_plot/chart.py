@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from audible_streams import (
+    AudioBuffer,
     AudioStream,
     GeneratedAudioStream,
     MixAudioStream,
@@ -70,6 +71,27 @@ class AudibleChart[T]:
     ) -> ChartViewport[T]:
         """Create an audio stream for a segment of the data."""
         return ChartViewport(self, offset, size, follow)
+
+    def read_samples(
+        self,
+        frames: int,
+        *,
+        offset: int = 0,
+        size: int | None = None,
+        follow: bool | None = None,
+    ) -> AudioBuffer:
+        """Start a viewport, read up to ``frames`` stereo frames, and stop it."""
+        if not isinstance(frames, int):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise TypeError("Frames must be an integer.")
+        if frames < 0:
+            raise ValueError("Frames must be non-negative.")
+
+        viewport = self.viewport(offset, size, follow)
+        viewport.start()
+        try:
+            return viewport.read(frames)
+        finally:
+            viewport.stop()
 
 
 class ChartViewport[T](GeneratedAudioStream, DataListener[T]):
@@ -217,16 +239,21 @@ class ChartViewport[T](GeneratedAudioStream, DataListener[T]):
 
     def _generate(self) -> AudioStream | None:
         while True:
-            try:
-                epoch, event, value = self._events.get(timeout=_IDLE_DURATION)
-            except queue.Empty:
-                with self._render_lock:
-                    if not any(
-                        track.is_continuous
-                        for track in self._chart.renderers.values()
-                    ) or not self._previous_values:
-                        continue
-                    return self._render_idle()
+            with self._render_lock:
+                can_render_idle = bool(self._previous_values) and any(
+                    track.is_continuous
+                    for track in self._chart.renderers.values()
+                )
+            if can_render_idle:
+                try:
+                    epoch, event, value = self._events.get_nowait()
+                except queue.Empty:
+                    with self._render_lock:
+                        if not self._previous_values:
+                            continue
+                        return self._render_idle()
+            else:
+                epoch, event, value = self._events.get()
 
             with self._render_lock:
                 with self._state_lock:

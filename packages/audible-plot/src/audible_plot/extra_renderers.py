@@ -16,7 +16,7 @@ from audible_streams import (
 from audible_streams.constants import SAMPLE_RATE
 
 from .range import BoundsStrategy, FloatBounds
-from .rendering import DataRenderer, FloatMapper, RenderContext
+from .rendering import DataRenderer, FloatMapper, RenderContext, WaveformRenderer
 
 
 def _samples(num_samples: int) -> int:
@@ -212,11 +212,20 @@ class RangeRenderer[T](DataRenderer[T]):
         bounds: BoundsStrategy[T, FloatBounds],
         *,
         frequency: FloatBounds | None = None,
+        smooth: bool = False,
     ) -> None:
         self._lower = lower
         self._upper = upper
         self._bounds = bounds
         self._frequency = _frequencies(frequency or FloatBounds(220.0, 880.0))
+        self._smooth_tones = (
+            (
+                WaveformRenderer[float](WaveformType.SINE, self._frequency, slide_duration=0.02),
+                WaveformRenderer[float](WaveformType.SINE, self._frequency, slide_duration=0.02),
+            )
+            if smooth
+            else None
+        )
 
     def render(
         self,
@@ -235,8 +244,25 @@ class RangeRenderer[T](DataRenderer[T]):
         _finite(bounds.max, "bounds maximum")
         if bounds.min > bounds.max:
             raise ValueError("bounds minimum must not exceed maximum.")
-        low_frequency = self._frequency.equivalence(_normal(bounds.map(lower)))
-        high_frequency = self._frequency.equivalence(_normal(bounds.map(upper)))
+        low_value = _normal(bounds.map(lower))
+        high_value = _normal(bounds.map(upper))
+        if self._smooth_tones is not None:
+            low_previous = high_previous = None
+            if previous is not None:
+                previous_lower = _finite(self._lower(previous), "previous lower value")
+                previous_upper = _finite(self._upper(previous), "previous upper value")
+                if previous_lower > previous_upper:
+                    raise ValueError("previous lower value must not exceed upper value.")
+                low_previous = _normal(bounds.map(previous_lower))
+                high_previous = _normal(bounds.map(previous_upper))
+            low_tone, high_tone = self._smooth_tones
+            return MixAudioStream(
+                low_tone.render(context, n, low_value, low_previous).pan(-1.0),
+                high_tone.render(context, n, high_value, high_previous).pan(1.0),
+            )
+
+        low_frequency = self._frequency.equivalence(low_value)
+        high_frequency = self._frequency.equivalence(high_value)
         return MixAudioStream(
             _chunk(_fade(_tone(n, low_frequency))).pan(-1.0),
             _chunk(_fade(_tone(n, high_frequency))).pan(1.0),

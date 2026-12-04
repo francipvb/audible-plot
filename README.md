@@ -164,6 +164,24 @@ uv run python examples\sensor_noise.py
 - `NoiseRenderer`: normalized sensor uncertainty, independent of a measurement;
   zero produces silence and greater uncertainty increases the noise amplitude.
 
+### Live viewport example
+
+```powershell
+uv run python examples\realtime_viewport.py
+```
+
+This example plays a fictional sensor's initial reading, then prints and plays
+new readings until interrupted with Ctrl+C. Each reading includes a simulated
+duration until the next update (1.5 to 3 seconds); it does not change the
+viewport's one-second audio row. Higher values produce higher pitches; a
+continuous track holds the last value between readings. It runs locally without
+network access and requires an audio device.
+
+Once a continuous track has a value, the viewport generates its audio without
+waiting for the next update. Reads can still block before the first value or
+when no track is continuous. Each row generates one second of audio, so faster
+updates can accumulate a playback backlog.
+
 ## Development and testing
 
 From the repository root:
@@ -172,24 +190,43 @@ From the repository root:
 uv run python -m unittest discover -v
 ```
 
-The suite uses `unittest` and synthetic data; it does not start the market
-example or open an audio device. Add focused tests in `tests/` when changing a
+The suite uses `unittest` and synthetic data; it does not access live market
+data or open an audio device. Add focused tests in `tests/` when changing a
 source's lifecycle, the viewport, mapping, or rendering. See the package
 READMEs for contracts and examples.
 
 ## Market data example
 
-`btc-test.py` demonstrates a composition with Binance OHLCV data, TA-Lib
-indicators, and several tracks. Run it from the root after installing all
-dependencies:
+`examples\binance_btc_indicators.py` downloads recent BTC/USDT spot OHLCV
+candles from Binance through CCXT and calculates indicators with pandas and
+TA-Lib. Run it from the root after installing the workspace dependencies:
 
 ```powershell
-uv run python btc-test.py
+uv run python examples\binance_btc_indicators.py
 ```
 
-This example requires network access, audio output, and the root project's
-data and analysis dependencies, including TA-Lib. It is not required to
-install or test the packages.
+It fetches up to 120 30-minute candles, calculates indicators using earlier
+candles for warm-up, and plays up to the last 24 candles at one second each.
+Timestamps are candle opening times in UTC. The latest candle may still be
+forming, so its close and indicators can change. This is a one-time snapshot,
+not a live feed. The script does not check for gaps in the returned candles;
+empty data, non-finite OHLCV values, insufficient indicator data and network
+errors are reported.
+
+- Bollinger bands use a 20-period simple moving average and two standard
+  deviations. The left-panned track plays 330, 440, 550, or 660 Hz when the
+  close is below the lower band, in the lower half, in the upper half, or
+  above the upper band, respectively. Equality with the middle or upper band
+  belongs to the upper half; equality with the lower band belongs to the
+  lower half unless it also equals the middle.
+- RSI(14) maps the 0–100 range to eight ascending notes on the right.
+- A centered alert sounds at 1046.5 Hz when the MACD(12,26,9) histogram
+  crosses from negative to nonnegative, and at 783.99 Hz when it falls below
+  zero. The first played candle has no crossing alert.
+
+The script prints each candle's close and indicator values before playback.
+It requires network access and audio output, but no exchange credentials.
+Indicators are illustrative, not trading advice.
 
 ## Current status and limitations
 
@@ -200,5 +237,5 @@ install or test the packages.
   `Track.is_continuous` keeps a track sounding with its last value while
   waiting for new data.
 - Playback support depends on PyAudio and the local audio device configuration.
-- `btc-test.py` is a live integration example, not an automated test or
-  production service.
+- The Binance example is a historical integration example, not a production
+  trading service.

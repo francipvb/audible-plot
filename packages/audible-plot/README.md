@@ -20,6 +20,15 @@ when the viewport has no fixed size or uses a negative offset whose size equals
 its distance from the end. Use `follow=True` or `follow=False` to override this.
 `ChartViewport.reset()` replays rows the viewport has already received.
 
+For a one-off read without an audio device, call
+`chart.read_samples(frames, offset=0, size=None, follow=None)`. It creates and
+starts a viewport, returns a stereo NumPy array with up to the requested number
+of frames, and stops the source even if reading fails. Each call creates a new
+viewport and may consume or stop its source; use `viewport.start()`,
+`viewport.read(frames)`, and `viewport.stop()` for incremental reads. Live
+sources may cause reads to block, and generated samples do not reproduce
+hardware timing or reveal output-device underruns.
+
 ## Example
 
 ```python
@@ -54,6 +63,9 @@ chart = AudibleChart(
 
 chart.viewport(offset=0).play()
 ```
+
+For example, `chart.read_samples(2 * 44100)` reads two seconds of audio without
+playing it. Samples have shape `(frames, 2)` and contain `float64` values.
 
 `scaler("value")` normalizes values observed in the source, and the frequency
 range maps them to audible frequencies. Rows are played in order; the example
@@ -91,7 +103,7 @@ each mapper is responsible for validating its own inputs.
 | `TrendRenderer(extract, change_range=10.0, frequency=FloatBounds(220.0, 880.0))` | Change between rows as a pitch sweep. | Rises or falls from the middle of the range; `change_range` defines the change that reaches an endpoint. Silent without a previous row or when unchanged. |
 | `PulseRenderer(mapper, min_pulses=1, max_pulses=8, frequency=440.0, duty_cycle=0.4)` | A normalized value determines the number of pulses per row. | Rounds to the nearest integer, with ties rounded up. Short blocks cap the count at `max(1, num_samples // 2)`; zero samples produce empty audio. |
 | `ThresholdRenderer(extract, threshold, entry_frequency=880.0, exit_frequency=440.0, duration=0.15)` | A short signal when crossing an upper threshold. | Entry: previous < threshold ≤ current; exit: current < threshold ≤ previous. `duration` is the fraction of the row occupied by the signal; the remainder is silent. No signal without a previous row. |
-| `RangeRenderer(lower, upper, bounds, frequency=FloatBounds(220.0, 880.0))` | Two simultaneous tones: lower bound on the left and upper bound on the right. | Uses the same bounds strategy for both values and rejects inverted intervals. The interval does not imply statistical uncertainty. |
+| `RangeRenderer(lower, upper, bounds, frequency=FloatBounds(220.0, 880.0), smooth=False)` | Two simultaneous tones: lower bound on the left and upper bound on the right. | Uses the same bounds strategy for both values and rejects inverted intervals. With `smooth=True`, preserves waveform phase between sequential renders and slides frequency over the first 2% of each row. The default fades each row independently. The interval does not imply statistical uncertainty. |
 | `CategoryRenderer(extract, frequencies)` | The category selects a sine tone from a category-to-frequency mapping. | Unknown categories raise `ValueError`. |
 | `QuantizedNoteRenderer(mapper, notes=...)` | A normalized value selects a note from an ordered list of frequencies in Hz. | Defaults to C major from C4 to C5; rounds to the nearest index, with ties rounded up. |
 | `NoiseRenderer(mapper, seed=None)` | White noise whose amplitude depends on a normalized, independent uncertainty value. | With a non-negative integer seed, generates the same texture for blocks of the same size, even after reset; without a seed, repeatability is not guaranteed. |
@@ -99,6 +111,9 @@ each mapper is responsible for validating its own inputs.
 Configured frequencies must be positive and below half of 44,100 Hz. The
 viewport still fixes each row's duration at one second. Event renderers remain
 silent while a continuous track waits for new data.
+
+The smooth range mode keeps oscillator state, like `WaveformRenderer`; use a
+separate renderer instance for independent playback streams.
 
 For example, to signal crossings of a maximum temperature:
 
@@ -131,6 +146,8 @@ rows. For rendering changes, also verify the shape and values of the buffer.
 ## Known limitations
 
 - The viewport plays one row per second at 44.1 kHz; these values are not yet configurable.
-- Tracks marked `is_continuous=True` repeat their last value in idle intervals between rows.
+- Tracks marked `is_continuous=True` repeat their last value without waiting
+  for new data once a row has been rendered. Before the first row, or without
+  continuous tracks, reads may still block while the source is active.
 - This is sonification, not an on-screen graphical visualization.
 - Playback with `.play()` requires PyAudio and an available output device.

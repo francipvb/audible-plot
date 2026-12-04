@@ -18,6 +18,7 @@ from audible_plot import (
     Track,
     TrendRenderer,
 )
+from audible_streams import WaveformGenerator, WaveformType
 
 
 class _Context:
@@ -81,6 +82,34 @@ class RendererTestCase(unittest.TestCase):
         self.assertAlmostEqual(peak(result[:, 1]), 880.0, delta=2.0)
         with self.assertRaises(ValueError):
             audio(renderer, {"low": 5.0, "high": 4.0})
+
+    def test_smooth_range_preserves_phase_between_rows_and_idle(self):
+        bounds = FixedBoundsStrategy(FloatBounds(0.0, 10.0))
+        renderer = RangeRenderer(
+            lambda row: row["low"],
+            lambda row: row["high"],
+            bounds,
+            smooth=True,
+        )
+        row = {"low": 5.0, "high": 5.0}
+        signal = numpy.concatenate(
+            (audio(renderer, row), audio(renderer, row, row), audio(renderer, row))
+        )
+        expected = WaveformGenerator().chunk(
+            WaveformType.SINE, SAMPLES * 3, 550.0
+        ).read(SAMPLES * 3) * 0.5
+        numpy.testing.assert_allclose(signal, expected, rtol=0, atol=1e-6)
+
+        updated = audio(renderer, {"low": 0.0, "high": 10.0}, row)
+        self.assertAlmostEqual(peak(updated[-SAMPLES // 2:, 0]), 220.0, delta=2.0)
+        self.assertAlmostEqual(peak(updated[-SAMPLES // 2:, 1]), 880.0, delta=2.0)
+        with self.assertRaises(ValueError):
+            audio(renderer, row, {"low": 5.0, "high": 4.0})
+
+        default = RangeRenderer(lambda row: row["low"], lambda row: row["high"], bounds)
+        faded = audio(default, row)
+        self.assertFalse(numpy.any(faded[0]))
+        self.assertFalse(numpy.any(faded[-1]))
 
     def test_category_mapping_and_unknown_category(self):
         renderer = CategoryRenderer(lambda row: row["state"], {"normal": 330.0, "alert": 660.0})

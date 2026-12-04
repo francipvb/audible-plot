@@ -1,14 +1,18 @@
+import asyncio
 import contextlib
 import io
 import runpy
 import sys
+import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy
 from audible_plot import ChartViewport
-
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -19,9 +23,11 @@ class _Context:
 
 
 def _render_track(chart, name, row, previous=None):
-    return chart.renderers[name].renderer.render(
-        _Context(), 44100, row, previous
-    ).read(44100)
+    return (
+        chart.renderers[name]
+        .renderer.render(_Context(), 44100, row, previous)
+        .read(44100)
+    )
 
 
 def _peak_hz(signal):
@@ -64,7 +70,10 @@ class ExamplesTestCase(unittest.TestCase):
             with self.subTest(example=name):
                 output = io.StringIO()
                 with patch.object(ChartViewport, "play") as play:
-                    with patch.object(sys, "argv", [name]), contextlib.redirect_stdout(output):
+                    with (
+                        patch.object(sys, "argv", [name]),
+                        contextlib.redirect_stdout(output),
+                    ):
                         example = runpy.run_path(
                             str(EXAMPLES / f"{name}.py"), run_name="__main__"
                         )
@@ -104,14 +113,23 @@ class ExamplesTestCase(unittest.TestCase):
 
                     output = io.StringIO()
                     with patch.object(ChartViewport, "play") as play:
-                        with patch.object(sys, "argv", [name, "--mode", mode]), contextlib.redirect_stdout(output):
-                            runpy.run_path(str(EXAMPLES / f"{name}.py"), run_name="__main__")
+                        with (
+                            patch.object(sys, "argv", [name, "--mode", mode]),
+                            contextlib.redirect_stdout(output),
+                        ):
+                            runpy.run_path(
+                                str(EXAMPLES / f"{name}.py"), run_name="__main__"
+                            )
                     play.assert_called_once()
                     self.assertTrue(output.getvalue())
 
     def test_legacy_mode_options_match_english_options(self):
         examples = {
-            "temperature": {"tendencia": "trend", "umbral": "threshold", "rango": "range"},
+            "temperature": {
+                "tendencia": "trend",
+                "umbral": "threshold",
+                "rango": "range",
+            },
             "inflation": {"pulsos": "pulses", "notas": "notes"},
             "poverty": {"categorias": "categories", "ruido": "noise"},
         }
@@ -149,7 +167,9 @@ class ExamplesTestCase(unittest.TestCase):
                 output = io.StringIO()
                 with patch.object(ChartViewport, "play") as play:
                     with contextlib.redirect_stdout(output):
-                        runpy.run_path(str(EXAMPLES / f"{name}.py"), run_name="__main__")
+                        runpy.run_path(
+                            str(EXAMPLES / f"{name}.py"), run_name="__main__"
+                        )
                 play.assert_called_once()
                 for row in example["DATA"]:
                     self.assertIn(row["hour"], output.getvalue())
@@ -168,12 +188,27 @@ class ExamplesTestCase(unittest.TestCase):
             _render_track(chart, "threshold", row, rows[index - 1] if index else None)
             for index, row in enumerate(rows)
         ]
-        self.assertEqual([i for i, alert in enumerate(alerts) if numpy.any(alert)], [2, 5])
+        self.assertEqual(
+            [i for i, alert in enumerate(alerts) if numpy.any(alert)], [2, 5]
+        )
         self.assertAlmostEqual(_peak_hz(alerts[2][:6615, 0]), 1320, delta=8)
         self.assertAlmostEqual(_peak_hz(alerts[5][:6615, 0]), 990, delta=8)
         low = _render_track(chart, "uncertainty", rows[0])
         high = _render_track(chart, "uncertainty", rows[1])
         numpy.testing.assert_allclose(high, low * (0.25 / 0.15), atol=1e-15)
+
+    def test_air_example_keeps_sound_between_rows(self):
+        example = runpy.run_path(str(EXAMPLES / "air_quality.py"))
+        audio = example["create_chart"]().read_samples(44100 * len(example["DATA"]))
+        self.assertEqual(audio.shape, (44100 * len(example["DATA"]), 2))
+
+        for boundary in range(44100, len(audio), 44100):
+            with self.subTest(boundary=boundary):
+                transition = audio[boundary - 88 : boundary + 88]
+                reference = audio[boundary - 2205 : boundary - 1764]
+                transition_rms = numpy.sqrt(numpy.mean(transition ** 2))
+                reference_rms = numpy.sqrt(numpy.mean(reference ** 2))
+                self.assertGreater(transition_rms, reference_rms * 0.5)
 
     def test_transport_example_maps_delays_notes_and_service_states(self):
         example = runpy.run_path(str(EXAMPLES / "transport.py"))
@@ -211,7 +246,9 @@ class ExamplesTestCase(unittest.TestCase):
                         self.assertEqual(audio.shape, (44100, 2))
                         self.assertTrue(numpy.isfinite(audio).all())
                         self.assertTrue((numpy.abs(audio) <= 1.0).all())
-                        self.assertEqual(bool(numpy.any(audio)), index not in silent_rows)
+                        self.assertEqual(
+                            bool(numpy.any(audio)), index not in silent_rows
+                        )
                     self.assertEqual(viewport.read(1).shape, (0, 2))
                 finally:
                     viewport.stop()
@@ -219,7 +256,9 @@ class ExamplesTestCase(unittest.TestCase):
                 output = io.StringIO()
                 with patch.object(ChartViewport, "play") as play:
                     with contextlib.redirect_stdout(output):
-                        runpy.run_path(str(EXAMPLES / f"{name}.py"), run_name="__main__")
+                        runpy.run_path(
+                            str(EXAMPLES / f"{name}.py"), run_name="__main__"
+                        )
                 play.assert_called_once()
                 for row in example["DATA"]:
                     self.assertIn(str(row[label]), output.getvalue())
@@ -236,35 +275,49 @@ class ExamplesTestCase(unittest.TestCase):
 
         red = runpy.run_path(str(EXAMPLES / "network_pulses.py"))
         for index, expected in ((0, 1), (3, 6)):
-            signal = _render_track(red["create_chart"](), "traffic", red["DATA"][index])[:, 0]
+            signal = _render_track(
+                red["create_chart"](), "traffic", red["DATA"][index]
+            )[:, 0]
             blocks = numpy.max(numpy.abs(signal.reshape(100, 441)), axis=1) > 1e-8
-            self.assertEqual(numpy.count_nonzero(blocks & ~numpy.r_[False, blocks[:-1]]), expected)
+            self.assertEqual(
+                numpy.count_nonzero(blocks & ~numpy.r_[False, blocks[:-1]]), expected
+            )
 
         medias = runpy.run_path(str(EXAMPLES / "moving_averages_threshold.py"))
         rows = medias["DATA"]
         chart = medias["create_chart"]()
         for row in rows:
             i = row["period"] - 1
-            self.assertAlmostEqual(row["fast"], sum(medias["VALUES"][i - 1:i + 1]) / 2)
-            self.assertAlmostEqual(row["slow"], sum(medias["VALUES"][i - 2:i + 1]) / 3)
+            self.assertAlmostEqual(
+                row["fast"], sum(medias["VALUES"][i - 1 : i + 1]) / 2
+            )
+            self.assertAlmostEqual(
+                row["slow"], sum(medias["VALUES"][i - 2 : i + 1]) / 3
+            )
         for index, frequency in ((2, 880), (5, 440), (7, 880)):
             alert = _render_track(chart, "crossing", rows[index], rows[index - 1])
             self.assertAlmostEqual(_peak_hz(alert[:6615, 0]), frequency, delta=8)
             self.assertFalse(numpy.any(alert[6615:]))
 
         lluvia = runpy.run_path(str(EXAMPLES / "rainfall_range.py"))
-        interval = _render_track(lluvia["create_chart"](), "rainfall", lluvia["DATA"][2])
+        interval = _render_track(
+            lluvia["create_chart"](), "rainfall", lluvia["DATA"][2]
+        )
         self.assertAlmostEqual(_peak_hz(interval[:, 0]), 220 + 660 * 15 / 40, delta=2)
         self.assertAlmostEqual(_peak_hz(interval[:, 1]), 880, delta=2)
 
         clima = runpy.run_path(str(EXAMPLES / "weather_categories.py"))
         for index, frequency in ((0, 440), (1, 660), (2, 880)):
-            signal = _render_track(clima["create_chart"](), "condition", clima["DATA"][index])
+            signal = _render_track(
+                clima["create_chart"](), "condition", clima["DATA"][index]
+            )
             self.assertAlmostEqual(_peak_hz(signal[:, 0]), frequency, delta=2)
 
         consumo = runpy.run_path(str(EXAMPLES / "electricity_notes.py"))
         for index, frequency in ((0, 261.63), (2, 392.0), (4, 523.25)):
-            signal = _render_track(consumo["create_chart"](), "consumption", consumo["DATA"][index])
+            signal = _render_track(
+                consumo["create_chart"](), "consumption", consumo["DATA"][index]
+            )
             self.assertAlmostEqual(_peak_hz(signal[:, 0]), frequency, delta=2)
 
         sensor = runpy.run_path(str(EXAMPLES / "sensor_noise.py"))
@@ -272,6 +325,92 @@ class ExamplesTestCase(unittest.TestCase):
         low = _render_track(chart, "uncertainty", sensor["DATA"][1])
         high = _render_track(chart, "uncertainty", sensor["DATA"][3])
         numpy.testing.assert_allclose(high, low * 4)
+
+    def test_realtime_viewport_renders_initial_and_live_readings(self):
+        example = runpy.run_path(str(EXAMPLES / "realtime_viewport.py"))
+        permits = threading.Semaphore(0)
+        delays = []
+
+        async def controlled_sleep(delay):
+            delays.append(delay)
+            await asyncio.to_thread(permits.acquire)
+
+        with patch.dict(
+            example["create_chart"].__globals__,
+            {"asyncio": SimpleNamespace(sleep=controlled_sleep)},
+        ):
+            chart = example["create_chart"]()
+            viewport = chart.viewport(offset=0, follow=True)
+            output = io.StringIO()
+            with (
+                ThreadPoolExecutor(max_workers=1) as executor,
+                patch.object(
+                    viewport, "on_new_data", wraps=viewport.on_new_data
+                ) as snapshot,
+                patch.object(
+                    viewport, "on_new_row", wraps=viewport.on_new_row
+                ) as updates,
+                contextlib.redirect_stdout(output),
+            ):
+                viewport.start()
+                try:
+                    initial = executor.submit(viewport.read, 44100).result(timeout=3)
+                    snapshot.assert_awaited_once_with(example["INITIAL_DATA"])
+                    self.assertEqual(initial.shape, (44100, 2))
+                    self.assertAlmostEqual(_peak_hz(initial[:, 0]), 352, delta=2)
+
+                    idle = executor.submit(viewport.read, 8820).result(timeout=3)
+                    self.assertEqual(idle.shape, (8820, 2))
+                    self.assertAlmostEqual(_peak_hz(idle[:, 0]), 352, delta=5)
+
+                    for index, frequency in ((1, 484), (2, 616)):
+                        permits.release()
+                        deadline = time.monotonic() + 3
+                        while (
+                            updates.await_count < index and time.monotonic() < deadline
+                        ):
+                            time.sleep(0.01)
+                        self.assertGreaterEqual(updates.await_count, index)
+                        audio = executor.submit(viewport.read, 44100).result(timeout=3)
+                        self.assertEqual(audio.shape, (44100, 2))
+                        self.assertTrue(numpy.isfinite(audio).all())
+                        self.assertLessEqual(numpy.max(numpy.abs(audio)), 1.0)
+                        self.assertAlmostEqual(
+                            _peak_hz(audio[-22050:, 0]), frequency, delta=2
+                        )
+                    self.assertEqual(
+                        [call.args[0]["index"] for call in updates.await_args_list[:2]],
+                        [1, 2],
+                    )
+                    self.assertEqual(
+                        [
+                            call.args[0]["duration"]
+                            for call in updates.await_args_list[:2]
+                        ],
+                        [2.5, 1.5],
+                    )
+                finally:
+                    try:
+                        viewport.stop()
+                    finally:
+                        permits.release()
+
+            self.assertFalse(chart.source.is_running)
+            self.assertGreaterEqual(len(delays), 2)
+            self.assertEqual(delays[:2], [1.5, 2.5])
+            self.assertIn("Live reading 1: 40% (duration: 2.5s)", output.getvalue())
+            self.assertIn("Live reading 2: 60% (duration: 1.5s)", output.getvalue())
+
+    def test_realtime_script_explains_and_starts_playback(self):
+        output = io.StringIO()
+        with patch.object(ChartViewport, "play") as play:
+            with contextlib.redirect_stdout(output):
+                runpy.run_path(
+                    str(EXAMPLES / "realtime_viewport.py"), run_name="__main__"
+                )
+        play.assert_called_once()
+        self.assertIn("Initial reading 0: 20% (duration: 1.5s)", output.getvalue())
+        self.assertIn("Ctrl+C", output.getvalue())
 
 
 if __name__ == "__main__":
