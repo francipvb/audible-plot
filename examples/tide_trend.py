@@ -16,7 +16,7 @@ DATA = [
 def create_chart():
     return AudibleChart(
         "Simulated tide",
-        IterableDataSource(iterable=(), initial_data=DATA),
+        IterableDataSource(DATA),
         level=Track(
             name="Level change",
             description="A sweep based on the change in level in meters.",

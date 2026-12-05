@@ -14,7 +14,7 @@ DATA = [
 def create_chart():
     return AudibleChart(
         "Simulated weather",
-        IterableDataSource(iterable=(), initial_data=DATA),
+        IterableDataSource(DATA),
         condition=Track(
             name="Weather condition",
             description="A distinct tone for each category.",

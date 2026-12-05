@@ -23,7 +23,7 @@ def create_chart():
     scale = FixedBoundsStrategy(FloatBounds(0.0, 40.0))
     return AudibleChart(
         "Simulated rainfall",
-        IterableDataSource(iterable=(), initial_data=DATA),
+        IterableDataSource(DATA),
         rainfall=Track(
             name="Rainfall interval",
             description="Minimum in the left channel, maximum in the right.",

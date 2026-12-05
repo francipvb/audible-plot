@@ -49,7 +49,7 @@ async def live_readings() -> AsyncIterator[Reading]:
 
 
 def create_chart() -> AudibleChart[Reading]:
-    source = IterableDataSource(live_readings(), initial_data=INITIAL_DATA)
+    source = IterableDataSource(INITIAL_DATA, live_readings())
     scale = FixedBoundsStrategy(FloatBounds(0.0, 100.0))
     return AudibleChart(
         "Simulated live sensor",

@@ -92,7 +92,7 @@ def fetch_indicators() -> list[IndicatorRow]:
 def create_chart(rows: list[IndicatorRow]) -> AudibleChart[IndicatorRow]:
     return AudibleChart(
         "Binance BTC/USDT indicators",
-        IterableDataSource(iterable=(), initial_data=rows),
+        IterableDataSource(rows),
         bands=Track(
             name="Bollinger band position",
             description="Four tones for the close relative to the bands and middle.",

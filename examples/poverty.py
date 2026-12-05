@@ -41,7 +41,7 @@ def create_chart(mode="original"):
         {"poverty": value, "uncertainty": uncertainty}
         for (_, value), uncertainty in zip(DATA, UNCERTAINTY, strict=True)
     ]
-    source = IterableDataSource(iterable=(), initial_data=rows)
+    source = IterableDataSource(rows)
     scale = FixedBoundsStrategy(FloatBounds(0.0, 100.0))
 
     if mode == "categories":

@@ -16,6 +16,7 @@ from audible_streams import (
     WaveformGenerator,
     WaveformType,
 )
+from expression.system import Disposable
 
 from .range import Bounds, BoundsStrategy
 from .rendering import DataRenderer, RenderContext
@@ -50,6 +51,9 @@ class AudibleChart[T]:
         self._title = title
         self._source = source
         self._renderers = renderers
+        self._runner = DataSourceRunner(source)
+        self._lifecycle_lock = threading.RLock()
+        self._started = False
 
     @property
     def title(self) -> str:
@@ -62,6 +66,58 @@ class AudibleChart[T]:
     @property
     def renderers(self) -> dict[str, Track[T, Any]]:
         return self._renderers.copy()
+
+    @property
+    def is_started(self) -> bool:
+        with self._lifecycle_lock:
+            return self._started
+
+    def start(self) -> None:
+        """Start the chart's shared source and runner."""
+        with self._lifecycle_lock:
+            self._start()
+
+    def _start(self) -> None:
+        if self._started:
+            raise RuntimeError("Chart is already started.")
+        self._runner.start()
+        self._started = True
+
+    def stop(self) -> None:
+        """Stop the chart and its source, notifying all attached views."""
+        with self._lifecycle_lock:
+            if not self._runner.is_open:
+                raise RuntimeError("Chart is not started.")
+            try:
+                self._runner.stop()
+            finally:
+                self._started = False
+
+    def subscribe(self, listener: DataListener[T]) -> Disposable:
+        """Subscribe to chart data without starting the source."""
+        with self._lifecycle_lock:
+            return self._runner.subscribe(listener)
+
+    def _attach(self, listener: DataListener[T]) -> tuple[bool, Disposable]:
+        with self._lifecycle_lock:
+            subscription = self.subscribe(listener)
+            started_here = not self._started
+            try:
+                if started_here:
+                    self._start()
+            except BaseException:
+                subscription.dispose()
+                raise
+            return started_here, subscription
+
+    def _detach(self, subscription: Disposable) -> None:
+        with self._lifecycle_lock:
+            subscription.dispose()
+
+    def _stop_if_unused(self) -> None:
+        with self._lifecycle_lock:
+            if self._started and self._runner.listener_count == 0:
+                self.stop()
 
     def viewport(
         self,
@@ -87,11 +143,15 @@ class AudibleChart[T]:
             raise ValueError("Frames must be non-negative.")
 
         viewport = self.viewport(offset, size, follow)
-        viewport.start()
+        started_here = viewport._start()  # pyright: ignore[reportPrivateUsage]
         try:
             return viewport.read(frames)
         finally:
-            viewport.stop()
+            try:
+                viewport.stop()
+            finally:
+                if started_here:
+                    self._stop_if_unused()
 
 
 class ChartViewport[T](GeneratedAudioStream, DataListener[T]):
@@ -122,9 +182,13 @@ class ChartViewport[T](GeneratedAudioStream, DataListener[T]):
         )
         self._context = _ViewportContext[T]()
         self._events: queue.Queue[tuple[int, str, Any]] = queue.Queue()
-        self._runner = DataSourceRunner(chart.source)
         self._state_lock = threading.Lock()
         self._render_lock = threading.Lock()
+        self._started = False
+        self._subscription: Disposable | None = None
+        self._renderers = {
+            key: track.renderer.for_session() for key, track in chart.renderers.items()
+        }
         self._known_data: list[T] = []
         self._start_index = max(offset, 0)
         self._slice_end = 0
@@ -137,7 +201,6 @@ class ChartViewport[T](GeneratedAudioStream, DataListener[T]):
 
     async def on_new_data(self, data: Sequence[T]) -> None:
         values = list(data)
-        self._context.data = values
 
         with self._state_lock:
             if not self._has_snapshot:
@@ -154,8 +217,12 @@ class ChartViewport[T](GeneratedAudioStream, DataListener[T]):
                     else min(len(values), self._start_index + self._size)
                 )
                 self._has_snapshot = True
+                self._context.data = values[self._start_index : self._slice_end]
             elif values[: len(self._known_data)] == self._known_data:
                 new_rows = values[len(self._known_data) :]
+                for index, row in enumerate(new_rows, start=self._row_count):
+                    if self._includes_index(index):
+                        self._context.append(row)
             else:
                 self._event_epoch += 1
                 self._clear_events()
@@ -173,6 +240,7 @@ class ChartViewport[T](GeneratedAudioStream, DataListener[T]):
                     if self._size is None
                     else min(len(values), self._start_index + self._size)
                 )
+                self._context.data = values[self._start_index : self._slice_end]
 
             first_index = self._row_count
             self._known_data.extend(new_rows)
@@ -182,12 +250,12 @@ class ChartViewport[T](GeneratedAudioStream, DataListener[T]):
                     self._events.put((self._event_epoch, "row", row))
 
     async def on_new_row(self, row: T) -> None:
-        self._context.append(row)
         with self._state_lock:
             index = self._row_count
             self._row_count += 1
             self._known_data.append(row)
             if self._includes_index(index):
+                self._context.append(row)
                 self._events.put((self._event_epoch, "row", row))
 
     async def on_stop(self) -> None:
@@ -196,14 +264,34 @@ class ChartViewport[T](GeneratedAudioStream, DataListener[T]):
             self._events.put((self._event_epoch, "stop", None))
 
     def start(self) -> None:
+        self._start()
+
+    def _start(self) -> bool:
+        if self._started:
+            raise RuntimeError("Viewport is already started.")
+        with self._state_lock:
+            self._known_data = []
+            self._row_count = 0
+            self._start_index = max(self._offset, 0)
+            self._slice_end = 0
+            self._snapshot_end = 0
+            self._has_snapshot = False
+            self._finished = False
+            self._context.data = []
         self.reset()
-        self._runner.start(self)
+        started_here, self._subscription = self._chart._attach(self)  # pyright: ignore[reportPrivateUsage]
+        self._started = True
+        return started_here
 
     def reset(self) -> None:
         with self._render_lock:
             super().reset()
             self._context.reset()
             self._previous_values.clear()
+            self._renderers = {
+                key: track.renderer.for_session()
+                for key, track in self._chart.renderers.items()
+            }
             with self._state_lock:
                 self._event_epoch += 1
                 self._clear_events()
@@ -221,14 +309,26 @@ class ChartViewport[T](GeneratedAudioStream, DataListener[T]):
                 return
 
     def stop(self) -> None:
-        self._runner.stop()
+        if not self._started:
+            raise RuntimeError("Viewport is not started.")
+        if self._subscription is None:
+            raise RuntimeError("Viewport has no subscription.")
+        try:
+            self._chart._detach(self._subscription)  # pyright: ignore[reportPrivateUsage]
+        finally:
+            self._subscription = None
+            self._started = False
 
     def play(self) -> None:
-        self.start()
+        started_here = self._start()
         try:
             super().play()
         finally:
-            self.stop()
+            try:
+                self.stop()
+            finally:
+                if started_here:
+                    self._chart._stop_if_unused()  # pyright: ignore[reportPrivateUsage]
 
     def _includes_index(self, index: int) -> bool:
         if index < self._start_index:
@@ -271,7 +371,7 @@ class ChartViewport[T](GeneratedAudioStream, DataListener[T]):
             current = track.mapper(row) if track.mapper is not None else row
             previous = self._previous_values.get(key)
             rendered.append(
-                track.renderer.render(
+                self._renderers[key].render(
                     self._context,
                     num_samples,
                     current,
@@ -291,7 +391,7 @@ class ChartViewport[T](GeneratedAudioStream, DataListener[T]):
             previous = self._previous_values.get(key)
             if track.is_continuous and previous is not None:
                 rendered.append(
-                    track.renderer.render(
+                    self._renderers[key].render(
                         self._context,
                         num_samples,
                         previous,

@@ -23,7 +23,7 @@ def create_chart():
     scale = FixedBoundsStrategy(FloatBounds(0.0, 100.0))
     return AudibleChart(
         "Simulated electricity consumption",
-        IterableDataSource(iterable=(), initial_data=DATA),
+        IterableDataSource(DATA),
         consumption=Track(
             name="Electricity consumption",
             description="A note on the scale based on consumption.",

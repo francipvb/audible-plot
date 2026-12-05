@@ -15,7 +15,7 @@ DATA = [
 def create_chart():
     return AudibleChart(
         "Simulated sensor uncertainty",
-        IterableDataSource(iterable=(), initial_data=DATA),
+        IterableDataSource(DATA),
         uncertainty=Track(
             name="Uncertainty",
             description="Noise amplitude represents normalized uncertainty.",

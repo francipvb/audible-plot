@@ -103,6 +103,7 @@ class MarketExampleTestCase(unittest.TestCase):
             self.assertEqual(viewport.read(1).shape, (0, 2))
         finally:
             viewport.stop()
+            chart.stop()
 
     def test_rejects_empty_or_invalid_data_and_propagates_fetch_error(self):
         nonfinite = candles()

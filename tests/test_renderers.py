@@ -140,7 +140,7 @@ class RendererTestCase(unittest.TestCase):
     def test_noise_is_reproducible_after_viewport_reset(self):
         renderer = NoiseRenderer(lambda _, value: value, seed=3)
         chart = AudibleChart(
-            "noise", IterableDataSource([], initial_data=[0.6]),
+            "noise", IterableDataSource([0.6]),
             noise=Track(name="noise", description="noise", renderer=renderer),
         )
         viewport = chart.viewport(offset=0)
@@ -151,6 +151,7 @@ class RendererTestCase(unittest.TestCase):
             numpy.testing.assert_array_equal(first, viewport.read(512))
         finally:
             viewport.stop()
+            chart.stop()
 
     def test_invalid_configuration_and_nonfinite_values(self):
         constructors = (
@@ -216,7 +217,7 @@ class RendererTestCase(unittest.TestCase):
                         yield 0.0
 
                 chart = AudibleChart(
-                    "event", IterableDataSource(wait_for_stop(), initial_data=[4.0, 5.0]),
+                    "event", IterableDataSource([4.0, 5.0], wait_for_stop()),
                     event=Track(name="event", description="event", renderer=renderer, is_continuous=True),
                 )
                 viewport = chart.viewport(offset=0)
@@ -233,6 +234,7 @@ class RendererTestCase(unittest.TestCase):
                 finally:
                     release.set()
                     viewport.stop()
+                    chart.stop()
 
     def test_composed_renderer_preserves_slides_across_partial_reads(self):
         renderer = (

@@ -218,6 +218,7 @@ class RangeRenderer[T](DataRenderer[T]):
         self._upper = upper
         self._bounds = bounds
         self._frequency = _frequencies(frequency or FloatBounds(220.0, 880.0))
+        self._smooth = smooth
         self._smooth_tones = (
             (
                 WaveformRenderer[float](WaveformType.SINE, self._frequency, slide_duration=0.02),
@@ -225,6 +226,12 @@ class RangeRenderer[T](DataRenderer[T]):
             )
             if smooth
             else None
+        )
+
+    def for_session(self) -> DataRenderer[T]:
+        return RangeRenderer(
+            self._lower, self._upper, self._bounds,
+            frequency=self._frequency, smooth=self._smooth,
         )
 
     def render(

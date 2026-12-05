@@ -37,7 +37,7 @@ DATA: list[Measurement] = [
 
 
 def create_chart() -> AudibleChart[Measurement]:
-    source = IterableDataSource(iterable=(), initial_data=DATA)
+    source = IterableDataSource(DATA)
     scale = FixedBoundsStrategy(FloatBounds(0.0, 100.0))
 
     return AudibleChart(

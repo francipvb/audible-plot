@@ -39,7 +39,8 @@ class ExamplesTestCase(unittest.TestCase):
         for name in ("temperature", "inflation", "poverty"):
             with self.subTest(example=name):
                 example = runpy.run_path(str(EXAMPLES / f"{name}.py"))
-                viewport = example["create_chart"]().viewport(offset=0)
+                chart = example["create_chart"]()
+                viewport = chart.viewport(offset=0)
                 try:
                     viewport.start()
                     for row in example["DATA"]:
@@ -64,6 +65,7 @@ class ExamplesTestCase(unittest.TestCase):
                     self.assertEqual(viewport.read(1).shape, (0, 2))
                 finally:
                     viewport.stop()
+                    chart.stop()
 
     def test_scripts_print_their_data_and_start_playback(self):
         for name in ("temperature", "inflation", "poverty"):
@@ -91,7 +93,8 @@ class ExamplesTestCase(unittest.TestCase):
             example = runpy.run_path(str(EXAMPLES / f"{name}.py"))
             for mode in options:
                 with self.subTest(example=name, mode=mode):
-                    viewport = example["create_chart"](mode).viewport(offset=0)
+                    chart = example["create_chart"](mode)
+                    viewport = chart.viewport(offset=0)
                     audible_rows = 0
                     try:
                         viewport.start()
@@ -110,6 +113,7 @@ class ExamplesTestCase(unittest.TestCase):
                         self.assertEqual(viewport.read(1).shape, (0, 2))
                     finally:
                         viewport.stop()
+                        chart.stop()
 
                     output = io.StringIO()
                     with patch.object(ChartViewport, "play") as play:
@@ -151,7 +155,8 @@ class ExamplesTestCase(unittest.TestCase):
         for name in ("air_quality", "transport"):
             with self.subTest(example=name):
                 example = runpy.run_path(str(EXAMPLES / f"{name}.py"))
-                viewport = example["create_chart"]().viewport(offset=0)
+                chart = example["create_chart"]()
+                viewport = chart.viewport(offset=0)
                 try:
                     viewport.start()
                     for row in example["DATA"]:
@@ -163,6 +168,7 @@ class ExamplesTestCase(unittest.TestCase):
                     self.assertEqual(viewport.read(1).shape, (0, 2))
                 finally:
                     viewport.stop()
+                    chart.stop()
 
                 output = io.StringIO()
                 with patch.object(ChartViewport, "play") as play:
@@ -238,7 +244,8 @@ class ExamplesTestCase(unittest.TestCase):
         for name, (label, silent_rows) in examples.items():
             with self.subTest(example=name):
                 example = runpy.run_path(str(EXAMPLES / f"{name}.py"))
-                viewport = example["create_chart"]().viewport(offset=0)
+                chart = example["create_chart"]()
+                viewport = chart.viewport(offset=0)
                 try:
                     viewport.start()
                     for index, _ in enumerate(example["DATA"]):
@@ -252,6 +259,7 @@ class ExamplesTestCase(unittest.TestCase):
                     self.assertEqual(viewport.read(1).shape, (0, 2))
                 finally:
                     viewport.stop()
+                    chart.stop()
 
                 output = io.StringIO()
                 with patch.object(ChartViewport, "play") as play:
@@ -393,7 +401,10 @@ class ExamplesTestCase(unittest.TestCase):
                     try:
                         viewport.stop()
                     finally:
-                        permits.release()
+                        try:
+                            chart.stop()
+                        finally:
+                            permits.release()
 
             self.assertFalse(chart.source.is_running)
             self.assertGreaterEqual(len(delays), 2)

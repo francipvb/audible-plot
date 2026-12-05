@@ -7,14 +7,18 @@ import contextlib
 import inspect
 import typing
 from collections.abc import (
+    AsyncGenerator,
     AsyncIterable,
     AsyncIterator,
     Awaitable,
     Callable,
     Coroutine,
+    Generator,
     Hashable,
     Iterable,
+    Mapping,
     Sequence,
+    Set,
 )
 from copy import deepcopy
 from dataclasses import dataclass
@@ -40,11 +44,6 @@ type _RowMapper[T, R] = AsyncRowMapper[T, R] | RowMapper[T, R]
 type DataMapper[T, R] = Callable[[Sequence[T]], Sequence[R]]
 type AsyncDataMapper[T, R] = Callable[[Sequence[T]], Awaitable[Sequence[R]]]
 type _DataMapper[T, R] = AsyncDataMapper[T, R] | DataMapper[T, R]
-
-type _InitialData[T] = (
-    Sequence[T] | Callable[[], Sequence[T]] | Callable[[], Awaitable[Sequence[T]]]
-)
-
 
 class DataListener[T](abc.ABC):
     """Interface for a data listener that can be notified of new rows."""
@@ -368,15 +367,31 @@ class DataSource[T](AsyncIterable[T], abc.ABC):
 
 
 class IterableDataSource[T](DataSource[T]):
+    """Deliver rows from ordered iterables in argument order."""
+
     def __init__(
         self,
         iterable: Iterable[T] | AsyncIterable[T],
-        initial_data: _InitialData[T] | None = None,
+        *iterables: Iterable[T] | AsyncIterable[T],
     ):
         super().__init__()
 
-        self._iterable = self._wrap_iterable(iterable)
-        self._initial_data = initial_data
+        sources = (iterable, *iterables)
+        if any(
+            isinstance(source, Mapping | Set) or not isinstance(source, Sequence)
+            for source in sources[:-1]
+        ):
+            raise TypeError("All iterables except the last must be sequences.")
+        if isinstance(sources[-1], Mapping | Set) or not isinstance(
+            sources[-1], Iterable | AsyncIterable
+        ):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise TypeError("The last iterable must be ordered and iterable.")
+        self._initial_sequences = tuple(
+            source for source in sources if isinstance(source, Sequence)
+        )
+        self._iterable = self._wrap_iterables(
+            () if isinstance(sources[-1], Sequence) else (sources[-1],)
+        )
 
         # Operational attributes:
         self._data: list[T] | None = None
@@ -386,19 +401,26 @@ class IterableDataSource[T](DataSource[T]):
         self._lock = asyncio.Lock()
 
     @staticmethod
-    def _wrap_iterable(iterable: AsyncIterable[T] | Iterable[T]) -> AsyncIterator[T]:
-        async def wrap_sync_iterable(iterable: Iterable[T]) -> AsyncIterable[T]:
-            # Not a good way, but a simple one:
-            for item in iterable:
-                yield item
-
-        match iterable:
-            case AsyncIterable():
-                return aiter(iterable)
-            case Iterable():
-                return aiter(wrap_sync_iterable(iterable))
-            case _:
-                raise TypeError("Invalid type supplied as input iterable.")
+    async def _wrap_iterables(
+        iterables: Sequence[AsyncIterable[T] | Iterable[T]],
+    ) -> AsyncGenerator[T, None]:
+        for iterable in iterables:
+            if isinstance(iterable, AsyncIterable):
+                iterator = aiter(iterable)
+                try:
+                    async for item in iterator:
+                        yield item
+                finally:
+                    if isinstance(iterator, AsyncGenerator):
+                        await iterator.aclose()
+            else:
+                iterator = iter(iterable)
+                try:
+                    for item in iterator:
+                        yield item
+                finally:
+                    if isinstance(iterator, Generator):
+                        iterator.close()
 
     @property
     def data(self) -> Sequence[T]:
@@ -410,20 +432,25 @@ class IterableDataSource[T](DataSource[T]):
         try:
             await self._listeners.on_start()
             async with self._lock:
-                data = await self._load_initial_data()
-                self._data = list(data) if data else []
+                self._data = [
+                    row for sequence in self._initial_sequences for row in sequence
+                ]
 
-            if data:
+            if self._initial_sequences:
                 await self._listeners.on_new_data(self.data)
 
             async for item in self._iterable:
                 await self._push_row(item)
                 if self._should_stop.is_set():
                     break
+                await asyncio.sleep(0)
         finally:
             self._closing = True
             try:
-                await self._listeners.on_stop()
+                try:
+                    await self._iterable.aclose()
+                finally:
+                    await self._listeners.on_stop()
             finally:
                 async with self._lock:
                     if self._data_task is asyncio.current_task():
@@ -436,25 +463,6 @@ class IterableDataSource[T](DataSource[T]):
             self._should_stop.clear()
             self._closing = False
             self._data_task = asyncio.create_task(self._data_loop())
-
-    @typing.no_type_check
-    async def _load_initial_data(self) -> list[T] | None:
-        data = None
-        match self._initial_data:
-            case None:
-                return None
-            case Callable() as f if inspect.iscoroutinefunction(f):
-                data = await f()
-            case Callable() as f if not inspect.iscoroutinefunction(f):
-                data = await sync_to_async(f)()
-            case Sequence() as seq:
-                data = seq
-
-        match data:
-            case Sequence():
-                return list(data)
-            case _:
-                raise TypeError("Initial data is not of a valid type.")
 
     async def _push_row(self, row: T) -> None:
         async with self._lock:

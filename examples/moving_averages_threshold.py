@@ -22,7 +22,7 @@ DATA = [
 def create_chart():
     return AudibleChart(
         "Simulated moving average crossings",
-        IterableDataSource(iterable=(), initial_data=DATA),
+        IterableDataSource(DATA),
         crossing=Track(
             name="Moving average crossing",
             description="An alert when the fast average crosses the slow average.",

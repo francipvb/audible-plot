@@ -36,6 +36,10 @@ type WaveformTypeCallback[T] = Callable[[T], WaveformType]
 class DataRenderer[T](ABC):
     """Base class for rendering data into a specific format."""
 
+    def for_session(self) -> DataRenderer[T]:
+        """Return a renderer for an independent playback session."""
+        return self
+
     @abstractmethod
     def render(
         self,
@@ -88,6 +92,11 @@ class WaveformRenderer[T](DataRenderer[T]):
         self._frequency = frequency
         self._waveform_type = waveform_type
         self._mapper = mapper
+
+    def for_session(self) -> DataRenderer[T]:
+        return WaveformRenderer(
+            self._waveform_type, self._frequency, self._mapper, self._slide_duration
+        )
 
     def render(
         self,
@@ -157,6 +166,9 @@ class MappedRenderer[T, R](DataRenderer[T]):
         self._renderer = renderer
         self._mapper = mapper
 
+    def for_session(self) -> DataRenderer[T]:
+        return MappedRenderer(self._renderer.for_session(), self._mapper)
+
     def render(
         self,
         context: RenderContext,
@@ -177,6 +189,9 @@ class CompositeRenderer[T](DataRenderer[T]):
 
     def __init__(self, *renderers: DataRenderer[T]):
         self._renderers = renderers
+
+    def for_session(self) -> DataRenderer[T]:
+        return CompositeRenderer(*(renderer.for_session() for renderer in self._renderers))
 
     def render(
         self,
@@ -214,6 +229,9 @@ class PanRenderer[T](DataRenderer[T]):
         self._renderer = renderer
         self._pan = pan
         self._slide_time = slide_time
+
+    def for_session(self) -> DataRenderer[T]:
+        return PanRenderer(self._renderer.for_session(), self._pan, self._slide_time)
 
     def _map_pan(self, context: RenderContext, value: T) -> float:
         if isinstance(self._pan, float | int):
@@ -266,6 +284,9 @@ class VolumeRenderer[T](DataRenderer[T]):
         self._renderer = renderer
         self._volume = volume
         self._slide_time = slide_time
+
+    def for_session(self) -> DataRenderer[T]:
+        return VolumeRenderer(self._renderer.for_session(), self._volume, self._slide_time)
 
     def render(
         self,

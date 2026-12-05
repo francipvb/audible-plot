@@ -36,7 +36,7 @@ MODE_ALIASES = {"pulsos": "pulses", "notas": "notes"}
 def create_chart(mode="original"):
     mode = MODE_ALIASES.get(mode, mode)
     rows = [{"inflation": value} for _, value in DATA]
-    source = IterableDataSource(iterable=(), initial_data=rows)
+    source = IterableDataSource(rows)
     scale = FixedBoundsStrategy(FloatBounds(0.0, 10.0))
 
     if mode == "pulses":

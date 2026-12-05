@@ -33,7 +33,7 @@ MODE_ALIASES = {"tendencia": "trend", "umbral": "threshold", "rango": "range"}
 def create_chart(mode="original"):
     mode = MODE_ALIASES.get(mode, mode)
     rows = [{"low": low, "high": high} for _, low, high in DATA]
-    source = IterableDataSource(iterable=(), initial_data=rows)
+    source = IterableDataSource(rows)
     scale = FixedBoundsStrategy(FloatBounds(-10.0, 40.0))
 
     if mode == "trend":

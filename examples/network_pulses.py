@@ -24,7 +24,7 @@ def create_chart():
     scale = FixedBoundsStrategy(FloatBounds(0.0, 100.0))
     return AudibleChart(
         "Simulated network traffic",
-        IterableDataSource(iterable=(), initial_data=DATA),
+        IterableDataSource(DATA),
         traffic=Track(
             name="Traffic",
             description="More traffic produces more pulses.",

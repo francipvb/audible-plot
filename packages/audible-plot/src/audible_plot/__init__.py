@@ -25,7 +25,7 @@ from .rendering import (
     VolumeRenderer,
     WaveformRenderer,
 )
-from .source import DataSource, IterableDataSource
+from .source import DataListener, DataSource, IterableDataSource
 from .typing import DataRow
 from .utils import scaler
 
@@ -36,6 +36,7 @@ __all__ = [
     "CategoryRenderer",
     "ChartViewport",
     "CompositeRenderer",
+    "DataListener",
     "DataRenderer",
     "DataRow",
     "DataSource",

@@ -1,4 +1,5 @@
 import asyncio
+import itertools
 import unittest
 from typing import ClassVar
 from unittest.mock import create_autospec
@@ -13,7 +14,7 @@ class IterableDataSourceTestCase(unittest.IsolatedAsyncioTestCase):
     data: ClassVar[list[int]] = [5, 6, 7, 8]
 
     async def test_sync_iterables(self):
-        source = IterableDataSource(self.data, self.initial_data)
+        source = IterableDataSource(self.initial_data, iter(self.data))
         mock = create_autospec(DataListener)
         sub = await source.subscribe(mock)
 
@@ -31,6 +32,128 @@ class IterableDataSourceTestCase(unittest.IsolatedAsyncioTestCase):
         # Assertions
         self.assertEqual(source.data, self.initial_data + self.data)
 
+    async def test_multiple_iterables_deliver_rows_in_order(self):
+        async def last():
+            yield 5
+            yield 6
+
+        class AsyncRows:
+            def __aiter__(self):
+                return last()
+
+        for tail in ([5, 6], iter([5, 6]), AsyncRows(), last()):
+            with self.subTest(tail=type(tail).__name__):
+                source = IterableDataSource([0], [1, 2], (3, 4), tail)
+                listener = create_autospec(DataListener)
+                subscription = await source.subscribe(listener)
+                await source.start()
+                await asyncio.wait_for(self._wait_until_stopped(source), 1)
+                await subscription.dispose_async()
+
+                snapshot = [0, 1, 2, 3, 4]
+                if isinstance(tail, list):
+                    snapshot += [5, 6]
+                listener.on_new_data.assert_awaited_once_with(snapshot)
+                self.assertEqual(
+                    [call.args[0] for call in listener.on_new_row.await_args_list],
+                    [] if isinstance(tail, list) else [5, 6],
+                )
+                self.assertEqual(source.data, [0, 1, 2, 3, 4, 5, 6])
+
+    async def test_empty_sequence_is_an_initial_snapshot(self):
+        source = IterableDataSource([], iter([1]))
+        listener = create_autospec(DataListener)
+        subscription = await source.subscribe(listener)
+        await source.start()
+        await asyncio.wait_for(self._wait_until_stopped(source), 1)
+        await subscription.dispose_async()
+        listener.on_new_data.assert_awaited_once_with([])
+        listener.on_new_row.assert_awaited_once_with(1)
+
+    async def test_iterator_without_sequences_emits_rows_without_snapshot(self):
+        source = IterableDataSource(iter([1, 2]))
+        listener = create_autospec(DataListener)
+        subscription = await source.subscribe(listener)
+        await source.start()
+        await asyncio.wait_for(self._wait_until_stopped(source), 1)
+        await subscription.dispose_async()
+        listener.on_new_data.assert_not_awaited()
+        self.assertEqual(
+            [call.args[0] for call in listener.on_new_row.await_args_list], [1, 2]
+        )
+
+    async def test_infinite_sync_tail_can_be_stopped_without_listeners(self):
+        source = IterableDataSource([1, 2], itertools.count(3))
+        await source.start()
+        try:
+            await asyncio.sleep(0)
+            while len(source.data) < 4:
+                await asyncio.sleep(0)
+            await asyncio.wait_for(source.stop(), 1)
+            self.assertEqual(source.data[:4], [1, 2, 3, 4])
+        finally:
+            if source.is_running:
+                await source.stop()
+
+    async def test_stop_closes_generator_while_delivering_row(self):
+        for asynchronous in (False, True):
+            with self.subTest(asynchronous=asynchronous):
+                delivering = asyncio.Event()
+                closed = asyncio.Event()
+
+                def sync_rows():
+                    try:
+                        yield 2
+                    finally:
+                        closed.set()
+
+                async def async_rows():
+                    try:
+                        yield 2
+                    finally:
+                        closed.set()
+
+                class BlockingListener(DataListener):
+                    async def on_new_row(self, row):
+                        if row == 2:
+                            delivering.set()
+                            await asyncio.Event().wait()
+
+                source = IterableDataSource(
+                    [1], async_rows() if asynchronous else sync_rows()
+                )
+                subscription = await source.subscribe(BlockingListener())
+                await source.start()
+                try:
+                    await asyncio.wait_for(delivering.wait(), 1)
+                    await asyncio.wait_for(source.stop(), 1)
+                    self.assertTrue(closed.is_set())
+                finally:
+                    if source.is_running:
+                        await source.stop()
+                    await subscription.dispose_async()
+
+    def test_rejects_unordered_or_nonsequence_inputs(self):
+        class AsyncRows:
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                raise StopAsyncIteration
+
+        for invalid in ({1, 2}, {"one": 1}, iter([1, 2]), AsyncRows()):
+            with self.subTest(position="first", invalid=type(invalid).__name__):
+                with self.assertRaises(TypeError):
+                    IterableDataSource(invalid, [3])
+        for invalid in ({1, 2}, {"one": 1}, 42):
+            with self.subTest(position="last", invalid=type(invalid).__name__):
+                with self.assertRaises(TypeError):
+                    IterableDataSource([1], invalid)
+
+    def test_removed_initial_data_argument_is_rejected(self):
+        with self.assertRaises(TypeError):
+            IterableDataSource([1], initial_data=[2])  # type: ignore[call-arg]
+
     async def test_listener_subscribed_while_running_receives_current_data(self):
         release = asyncio.Event()
         iterator_started = asyncio.Event()
@@ -41,7 +164,7 @@ class IterableDataSourceTestCase(unittest.IsolatedAsyncioTestCase):
             if False:
                 yield 0
 
-        source = IterableDataSource(values(), initial_data=self.initial_data)
+        source = IterableDataSource(self.initial_data, values())
         listener = create_autospec(DataListener)
         await source.start()
         await iterator_started.wait()
@@ -67,7 +190,7 @@ class IterableDataSourceTestCase(unittest.IsolatedAsyncioTestCase):
             finally:
                 iterator_closed.set()
 
-        source = IterableDataSource(values(), initial_data=self.initial_data)
+        source = IterableDataSource(self.initial_data, values())
         listener = create_autospec(DataListener)
         subscription = await source.subscribe(listener)
         await source.start()
@@ -81,7 +204,7 @@ class IterableDataSourceTestCase(unittest.IsolatedAsyncioTestCase):
         await subscription.dispose_async()
 
     async def test_mapped_source_finishes_when_upstream_stops_naturally(self):
-        source = IterableDataSource([], initial_data=self.initial_data)
+        source = IterableDataSource(self.initial_data)
         mapped = source.map_rows(lambda row: row * 2)
 
         await mapped.start()
@@ -90,7 +213,7 @@ class IterableDataSourceTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mapped.data, [2, 4, 6, 8])
 
     async def test_data_mapped_source_finishes_when_upstream_stops_naturally(self):
-        source = IterableDataSource([], initial_data=self.initial_data)
+        source = IterableDataSource(self.initial_data)
         mapped = source.map_data(lambda rows: [row * 2 for row in rows])
 
         await mapped.start()
@@ -108,7 +231,7 @@ class IterableDataSourceTestCase(unittest.IsolatedAsyncioTestCase):
             if False:
                 yield 0
 
-        source = IterableDataSource(values(), initial_data=self.initial_data)
+        source = IterableDataSource(self.initial_data, values())
         mapped = source.map_data(lambda rows: [row * 2 for row in rows])
 
         try:
@@ -125,7 +248,7 @@ class IterableDataSourceTestCase(unittest.IsolatedAsyncioTestCase):
             release.set()
 
     async def test_viewport_negative_offset_and_explicit_follow_value(self):
-        source = IterableDataSource([], initial_data=self.initial_data)
+        source = IterableDataSource(self.initial_data)
         viewport = source.viewport(offset=-2, size=2, follow=False)
 
         await viewport.start()
@@ -144,7 +267,7 @@ class IterableDataSourceTestCase(unittest.IsolatedAsyncioTestCase):
             if False:
                 yield 0
 
-        source = IterableDataSource(values(), initial_data=self.initial_data)
+        source = IterableDataSource(self.initial_data, values())
         viewport = source.viewport(offset=-2, size=2)
 
         try:

@@ -35,7 +35,7 @@ DATA: list[Service] = [
 
 
 def create_chart() -> AudibleChart[Service]:
-    source = IterableDataSource(iterable=(), initial_data=DATA)
+    source = IterableDataSource(DATA)
     delay_scale = FixedBoundsStrategy(FloatBounds(0.0, 30.0))
     occupancy_scale = FixedBoundsStrategy(FloatBounds(0.0, 100.0))
 

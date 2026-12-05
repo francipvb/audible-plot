@@ -50,8 +50,7 @@ from audible_plot import (
 from audible_streams import WaveformType
 
 source = IterableDataSource(
-    iterable=(),
-    initial_data=[
+    [
         {"price": 100.0},
         {"price": 103.0},
         {"price": 98.0},
@@ -231,6 +230,9 @@ Indicators are illustrative, not trading advice.
 ## Current status and limitations
 
 - The project generates audio from data; it does not yet include a visual chart UI.
+- A chart owns one source and runner; its viewports share data but compute
+  their own bounds. For manual viewport reads, stop the chart explicitly after
+  stopping the viewports.
 - Chart row duration and sample rate are currently fixed at one second and
   44.1 kHz.
 - Renderers can produce tones and adjust their frequency, volume, and panning.
