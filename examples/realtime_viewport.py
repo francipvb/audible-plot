@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 from itertools import cycle
+import random
 from typing import TypedDict
 
 from audible_plot import (
@@ -35,8 +36,8 @@ LIVE_VALUES = (
 
 
 async def live_readings() -> AsyncIterator[Reading]:
-    duration = INITIAL_DATA[-1]["duration"]
     for index, (level, next_duration) in enumerate(cycle(LIVE_VALUES), start=1):
+        duration = random.randint(5, 20) / 10
         await asyncio.sleep(duration)
         row: Reading = {"index": index, "level": level, "duration": next_duration}
         print(
@@ -73,7 +74,8 @@ def main() -> None:
         "A higher reading produces a higher pitch; the last value continues between readings."
     )
     print(
-        "Duration is the simulated time until the next reading, not the audio row length."
+        "Duration is metadata, not the update delay or audio row length. "
+        "Updates arrive after random delays of 0.5 to 2 seconds."
     )
     print("Press Ctrl+C to stop.")
     for row in INITIAL_DATA:

@@ -170,11 +170,11 @@ uv run python examples\realtime_viewport.py
 ```
 
 This example plays a fictional sensor's initial reading, then prints and plays
-new readings until interrupted with Ctrl+C. Each reading includes a simulated
-duration until the next update (1.5 to 3 seconds); it does not change the
-viewport's one-second audio row. Higher values produce higher pitches; a
-continuous track holds the last value between readings. It runs locally without
-network access and requires an audio device.
+new readings until interrupted with Ctrl+C. Updates arrive after random delays
+between 0.5 and 2 seconds. The printed `duration` field is metadata; it does not
+determine the next delay or change the viewport's one-second audio row. Higher
+values produce higher pitches; a continuous track holds the last value between
+readings. It runs locally without network access and requires an audio device.
 
 Once a continuous track has a value, the viewport generates its audio without
 waiting for the next update. Reads can still block before the first value or

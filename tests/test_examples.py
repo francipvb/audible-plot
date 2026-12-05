@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import io
+import itertools
 import runpy
 import sys
 import threading
@@ -9,7 +10,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy
 from audible_plot import ChartViewport
@@ -338,6 +339,7 @@ class ExamplesTestCase(unittest.TestCase):
         example = runpy.run_path(str(EXAMPLES / "realtime_viewport.py"))
         permits = threading.Semaphore(0)
         delays = []
+        randint = Mock(side_effect=itertools.cycle((5, 20)))
 
         async def controlled_sleep(delay):
             delays.append(delay)
@@ -345,7 +347,10 @@ class ExamplesTestCase(unittest.TestCase):
 
         with patch.dict(
             example["create_chart"].__globals__,
-            {"asyncio": SimpleNamespace(sleep=controlled_sleep)},
+            {
+                "asyncio": SimpleNamespace(sleep=controlled_sleep),
+                "random": SimpleNamespace(randint=randint),
+            },
         ):
             chart = example["create_chart"]()
             viewport = chart.viewport(offset=0, follow=True)
@@ -408,7 +413,8 @@ class ExamplesTestCase(unittest.TestCase):
 
             self.assertFalse(chart.source.is_running)
             self.assertGreaterEqual(len(delays), 2)
-            self.assertEqual(delays[:2], [1.5, 2.5])
+            self.assertEqual(delays[:2], [0.5, 2.0])
+            randint.assert_called_with(5, 20)
             self.assertIn("Live reading 1: 40% (duration: 2.5s)", output.getvalue())
             self.assertIn("Live reading 2: 60% (duration: 1.5s)", output.getvalue())
 
@@ -421,6 +427,11 @@ class ExamplesTestCase(unittest.TestCase):
                 )
         play.assert_called_once()
         self.assertIn("Initial reading 0: 20% (duration: 1.5s)", output.getvalue())
+        self.assertIn(
+            "Duration is metadata, not the update delay or audio row length. "
+            "Updates arrive after random delays of 0.5 to 2 seconds.",
+            output.getvalue(),
+        )
         self.assertIn("Ctrl+C", output.getvalue())
 
 
